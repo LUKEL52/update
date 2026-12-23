@@ -11,18 +11,26 @@ import {
   Select,
 } from '../../components/ui/index.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
 import { apiClient, ApiClientError } from '../../services/apiClient.ts';
 import { phase6Api } from '../../services/phase6Api.ts';
 import { formatGhs } from '../../shared/domainValidation.ts';
-import type { SmsWalletDto } from '../../shared/phase6Types.ts';
+import type {
+  MonthlySmsBillingRecordDto,
+  SmsGatewayStatusDto,
+  SmsWalletDto,
+} from '../../shared/phase6Types.ts';
 import type { SchoolRecordDto } from '../../shared/types.ts';
 
 export function SmsBillingView() {
   const { token, session, bootstrapStatus, openAuthModal, hasPermission } = useAuth();
+  const toast = useToast();
   const dbReady = bootstrapStatus?.databaseConfigured === true;
   const canManage = Boolean(token && hasPermission('platform.sms.manage'));
 
   const [wallets, setWallets] = useState<SmsWalletDto[]>([]);
+  const [monthlyRecords, setMonthlyRecords] = useState<MonthlySmsBillingRecordDto[]>([]);
+  const [gatewayStatus, setGatewayStatus] = useState<SmsGatewayStatusDto | null>(null);
   const [schools, setSchools] = useState<SchoolRecordDto[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,12 +51,15 @@ export function SmsBillingView() {
     setLoading(true);
     setError(null);
     try {
-      const [w, s] = await Promise.all([
+      const [w, s, m] = await Promise.all([
         phase6Api.listAllSmsWallets(token),
         apiClient.listSchools(token),
+        phase6Api.getPlatformMonthlySmsBilling(token),
       ]);
       setWallets(w);
       setSchools(s);
+      setMonthlyRecords(m.data);
+      setGatewayStatus(m.gatewayStatus);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Unable to load SMS wallets.');
     } finally {
@@ -82,9 +93,12 @@ export function SmsBillingView() {
       setSenderId('');
       setReference('');
       setNotes('');
+      toast.success('SMS credits topped up successfully.');
       await loadData();
     } catch (err) {
-      setFormErr(err instanceof ApiClientError ? err.message : 'Could not top up SMS credits.');
+      const msg = err instanceof ApiClientError ? err.message : 'Could not top up SMS credits.';
+      setFormErr(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -132,6 +146,26 @@ export function SmsBillingView() {
         }
       />
 
+      {gatewayStatus && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            gatewayStatus.readiness === 'live_configured'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-amber-200 bg-amber-50 text-amber-900'
+          }`}
+        >
+          <p className="font-medium">
+            Arkesel Gateway Status:{' '}
+            {gatewayStatus.readiness === 'awaiting_sender_approval'
+              ? `Configured — Sender ID "${gatewayStatus.senderId ?? 'EDUVO'}" awaiting approval`
+              : gatewayStatus.readiness === 'live_configured'
+                ? `Active (Sender ID: ${gatewayStatus.senderId ?? 'EDUVO'})`
+                : 'Not configured for live delivery'}
+          </p>
+          <p className="mt-0.5 text-xs opacity-90">{gatewayStatus.note}</p>
+        </div>
+      )}
+
       <Card title="School SMS wallets" padded={false}>
         <DataTable
           columns={[
@@ -172,6 +206,33 @@ export function SmsBillingView() {
           onRetry={() => void loadData()}
           emptyTitle="No SMS wallets yet"
           emptyDescription="Top up credits for any onboarded school to initialize its SMS wallet."
+        />
+      </Card>
+
+      <Card title="Monthly SMS billing records" padded={false}>
+        <DataTable
+          columns={[
+            { key: 'month', header: 'Month', render: (m: MonthlySmsBillingRecordDto) => <span className="font-mono text-xs font-medium text-slate-900">{m.month}</span> },
+            {
+              key: 'school',
+              header: 'School',
+              render: (m: MonthlySmsBillingRecordDto) => (
+                <span className="text-sm text-slate-900">{m.schoolName ?? m.schoolId}</span>
+              ),
+            },
+            { key: 'batches', header: 'Batches', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.batchCount) },
+            { key: 'deliv', header: 'Delivered', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.deliveredCount) },
+            { key: 'failed', header: 'Failed', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.failedCount) },
+            { key: 'net', header: 'Net credits', numeric: true, render: (m: MonthlySmsBillingRecordDto) => m.netCreditsUsed.toLocaleString('en-GH') },
+            { key: 'cost', header: 'Usage cost', numeric: true, render: (m: MonthlySmsBillingRecordDto) => formatGhs(m.totalCostGhs) },
+            { key: 'topup', header: 'Top-ups', numeric: true, render: (m: MonthlySmsBillingRecordDto) => formatGhs(m.topUpAmountGhs) },
+          ]}
+          rows={monthlyRecords}
+          rowKey={(m) => `${m.schoolId}-${m.month}`}
+          loading={loading}
+          error={null}
+          emptyTitle="No monthly billing records yet"
+          emptyDescription="Monthly SMS usage and GHS top-up summaries appear here once schools transact."
         />
       </Card>
 

@@ -12,6 +12,7 @@ import {
   Tabs,
 } from '../../components/ui/index.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
 import { apiClient, ApiClientError } from '../../services/apiClient.ts';
 import { domainApi } from '../../services/domainApi.ts';
 import type {
@@ -25,6 +26,7 @@ import type { SchoolRecordDto } from '../../shared/types.ts';
 
 export function SubscriptionsView() {
   const { token, session, bootstrapStatus, openAuthModal, hasPermission } = useAuth();
+  const toast = useToast();
   const dbReady = bootstrapStatus?.databaseConfigured === true;
   const canManage = Boolean(token && hasPermission('platform.subscriptions.manage'));
 
@@ -84,6 +86,7 @@ export function SubscriptionsView() {
           maxStudents: Number(f5 || 500),
           maxStaff: Number(f6 || 50),
         });
+        toast.success('Subscription plan created.');
       } else {
         await domainApi.assignSubscription(token, {
           schoolId: f1,
@@ -93,6 +96,7 @@ export function SubscriptionsView() {
           endDate: f5,
           notes: f6 || undefined,
         });
+        toast.success('School subscription assigned.');
       }
       setModalKind(null);
       setF1('');
@@ -103,7 +107,9 @@ export function SubscriptionsView() {
       setF6('');
       await loadData();
     } catch (err) {
-      setFormErr(err instanceof ApiClientError ? err.message : 'Could not save subscription.');
+      const msg = err instanceof ApiClientError ? err.message : 'Could not save subscription.';
+      setFormErr(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }

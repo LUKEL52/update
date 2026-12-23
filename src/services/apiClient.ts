@@ -4,14 +4,17 @@ import type {
   AuthSessionDto,
   AuthTokenResponse,
   BootstrapStatusDto,
+  CommandCentreSummaryDto,
   DomainModuleSpec,
   HealthCheckResponse,
   MembershipStatus,
   Phase1ChecklistItem,
   RoleDefinition,
   SchoolMembershipWithUserDto,
+  SchoolProfileDto,
   SchoolRecordDto,
   SchoolStatus,
+  UserIdentityDto,
 } from '../shared/types.ts';
 import type {
   BootstrapAdminInput,
@@ -19,6 +22,7 @@ import type {
   LoginInput,
   SchoolDraftInput,
   SchoolSettingsInput,
+  SchoolUpdateInput,
 } from '../shared/validation.ts';
 
 export class ApiClientError extends Error {
@@ -129,8 +133,43 @@ export const apiClient = {
   async logout(token: string): Promise<void> {
     await requestJson<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }, token);
   },
+  async uploadMyAvatar(token: string, imageDataUrl: string): Promise<UserIdentityDto> {
+    const res = await requestJson<{ data: UserIdentityDto }>(
+      '/api/v1/auth/me/avatar',
+      {
+        method: 'POST',
+        body: JSON.stringify({ imageDataUrl }),
+      },
+      token,
+    );
+    return res.data;
+  },
+  async removeMyAvatar(token: string): Promise<UserIdentityDto> {
+    const res = await requestJson<{ data: UserIdentityDto }>(
+      '/api/v1/auth/me/avatar',
+      { method: 'DELETE' },
+      token,
+    );
+    return res.data;
+  },
 
-  // Phase 2 — Platform Super Admin schools & memberships
+  // Phase 2 & Platform Enhancements — Super Admin command centre, schools & memberships
+  async getCommandCentre(token: string): Promise<CommandCentreSummaryDto> {
+    const res = await requestJson<{ data: CommandCentreSummaryDto }>(
+      '/api/v1/schools/command-centre',
+      undefined,
+      token,
+    );
+    return res.data;
+  },
+  async getSchoolProfile(token: string, schoolId: string): Promise<SchoolProfileDto> {
+    const res = await requestJson<{ data: SchoolProfileDto }>(
+      `/api/v1/schools/${encodeURIComponent(schoolId)}/profile`,
+      undefined,
+      token,
+    );
+    return res.data;
+  },
   async listSchools(token: string): Promise<SchoolRecordDto[]> {
     const res = await requestJson<{ data: SchoolRecordDto[] }>('/api/v1/schools', undefined, token);
     return res.data;
@@ -142,6 +181,44 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(input),
       },
+      token,
+    );
+    return res.data;
+  },
+  async updatePlatformSchool(
+    token: string,
+    schoolId: string,
+    input: SchoolUpdateInput,
+  ): Promise<SchoolRecordDto> {
+    const res = await requestJson<{ data: SchoolRecordDto }>(
+      `/api/v1/schools/${encodeURIComponent(schoolId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      },
+      token,
+    );
+    return res.data;
+  },
+  async uploadSchoolLogo(
+    token: string,
+    schoolId: string,
+    logoDataUrl: string,
+  ): Promise<SchoolRecordDto> {
+    const res = await requestJson<{ data: SchoolRecordDto }>(
+      `/api/v1/schools/${encodeURIComponent(schoolId)}/logo`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ logoDataUrl }),
+      },
+      token,
+    );
+    return res.data;
+  },
+  async removeSchoolLogo(token: string, schoolId: string): Promise<SchoolRecordDto> {
+    const res = await requestJson<{ data: SchoolRecordDto }>(
+      `/api/v1/schools/${encodeURIComponent(schoolId)}/logo`,
+      { method: 'DELETE' },
       token,
     );
     return res.data;

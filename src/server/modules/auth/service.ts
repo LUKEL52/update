@@ -6,8 +6,16 @@ import type {
   SchoolMembershipDto,
   UserIdentityDto,
 } from '../../../shared/types.ts';
+import {
+  isDatabaseSchemaMissingError,
+  isDatabaseUnavailableError,
+} from '../../db/prisma.ts';
 import { HttpError } from '../../middleware/errorHandler.ts';
 import type { AuditRepository } from '../audit/repository.ts';
+import {
+  validateAndDecodeImageDataUrl,
+  type PhotoStorageAdapter,
+} from '../storage/index.ts';
 import type { PasswordHasher } from './index.ts';
 import { scryptPasswordHasher } from './password.ts';
 import type { AuthRepository } from './repository.ts';
@@ -31,6 +39,7 @@ export class AuthService {
   private readonly repo: AuthRepository;
   private readonly auditRepo: AuditRepository;
   private readonly hasher: PasswordHasher;
+  private readonly storage: PhotoStorageAdapter | null;
   private readonly databaseConfigured: boolean;
 
   constructor(deps: {
@@ -38,11 +47,13 @@ export class AuthService {
     auditRepo: AuditRepository;
     databaseConfigured: boolean;
     hasher?: PasswordHasher;
+    storage?: PhotoStorageAdapter;
   }) {
     this.repo = deps.repo;
     this.auditRepo = deps.auditRepo;
     this.databaseConfigured = deps.databaseConfigured;
     this.hasher = deps.hasher ?? scryptPasswordHasher;
+    this.storage = deps.storage ?? null;
   }
 
   private assertDatabaseReady() {
@@ -83,15 +94,35 @@ export class AuthService {
       };
     }
 
-    const adminCount = await this.repo.countPlatformSuperAdmins();
-    return {
-      databaseConfigured: true,
-      bootstrapAvailable: adminCount === 0,
-      message:
-        adminCount === 0
-          ? 'No Platform Super Admin exists yet. Use first-run setup to claim the initial account.'
-          : 'Platform Super Admin is already configured. Sign in with your account.',
-    };
+    try {
+      const adminCount = await this.repo.countPlatformSuperAdmins();
+      return {
+        databaseConfigured: true,
+        bootstrapAvailable: adminCount === 0,
+        message:
+          adminCount === 0
+            ? 'No Platform Super Admin exists yet. Use first-run setup to claim the initial account.'
+            : 'Platform Super Admin is already configured. Sign in with your account.',
+      };
+    } catch (err) {
+      if (isDatabaseUnavailableError(err)) {
+        return {
+          databaseConfigured: false,
+          bootstrapAvailable: false,
+          message:
+            'MySQL is configured in DATABASE_URL, but the database server is currently unreachable. Start MySQL and run Prisma migrations to enable authentication.',
+        };
+      }
+      if (isDatabaseSchemaMissingError(err)) {
+        return {
+          databaseConfigured: false,
+          bootstrapAvailable: false,
+          message:
+            'MySQL is reachable, but EDUVO tables are missing or outdated. Run npm run prisma:migrate:deploy to apply pending migrations.',
+        };
+      }
+      throw err;
+    }
   }
 
   async bootstrapPlatformAdmin(
@@ -210,6 +241,8 @@ export class AuthService {
       id: storedUser.id,
       email: storedUser.email,
       fullName: storedUser.fullName,
+      avatarObjectKey: storedUser.avatarObjectKey ?? null,
+      avatarUrl: storedUser.avatarUrl ?? null,
       isPlatformActive: storedUser.isPlatformActive,
       createdAt: storedUser.createdAt,
       updatedAt: storedUser.updatedAt,
@@ -307,6 +340,90 @@ export class AuthService {
     });
 
     return this.buildSessionDto(resolved.user, resolved.memberships, target, resolved.expiresAt);
+  }
+
+  async uploadMyAvatar(
+    userId: string,
+    schoolId: string | null,
+    dataUrl: unknown,
+    requestId?: string,
+  ): Promise<UserIdentityDto> {
+    this.assertDatabaseReady();
+    if (!this.storage) {
+      throw new HttpError(503, 'STORAGE_NOT_CONFIGURED', 'File storage is not configured.');
+    }
+
+    const decoded = validateAndDecodeImageDataUrl(dataUrl);
+    if (!decoded.ok) {
+      throw new HttpError(400, decoded.code, decoded.message);
+    }
+
+    const existingUser = await this.repo.findUserById(userId);
+    if (!existingUser) {
+      throw new HttpError(404, 'USER_NOT_FOUND', 'User account not found.');
+    }
+
+    const stored = await this.storage.uploadPhoto({
+      schoolId,
+      ownerType: 'user_avatar',
+      ownerId: userId,
+      contentType: decoded.value.contentType,
+      sizeBytes: decoded.value.sizeBytes,
+      buffer: decoded.value.buffer,
+    });
+
+    const updated = await this.repo.updateUserAvatar(userId, stored.objectKey);
+
+    // Clean up old file if extension changed (e.g. .png -> .jpg)
+    if (existingUser.avatarObjectKey && existingUser.avatarObjectKey !== stored.objectKey) {
+      await this.storage.deletePhoto(existingUser.avatarObjectKey).catch(() => {});
+    }
+
+    await this.auditRepo.append({
+      actorUserId: userId,
+      schoolId,
+      action: 'user.avatar.updated',
+      resourceType: 'user',
+      resourceId: userId,
+      metadata: {
+        contentType: stored.contentType,
+        sizeBytes: stored.sizeBytes,
+      },
+      requestId,
+    });
+
+    return updated;
+  }
+
+  async removeMyAvatar(
+    userId: string,
+    schoolId: string | null,
+    requestId?: string,
+  ): Promise<UserIdentityDto> {
+    this.assertDatabaseReady();
+    const existingUser = await this.repo.findUserById(userId);
+    if (!existingUser) {
+      throw new HttpError(404, 'USER_NOT_FOUND', 'User account not found.');
+    }
+
+    const oldKey = existingUser.avatarObjectKey ?? null;
+    const updated = await this.repo.updateUserAvatar(userId, null);
+
+    if (oldKey && this.storage) {
+      await this.storage.deletePhoto(oldKey).catch(() => {});
+    }
+
+    await this.auditRepo.append({
+      actorUserId: userId,
+      schoolId,
+      action: 'user.avatar.removed',
+      resourceType: 'user',
+      resourceId: userId,
+      metadata: { hadPrevious: Boolean(oldKey) },
+      requestId,
+    });
+
+    return updated;
   }
 
   async logout(rawToken: string, actorUserId?: string, schoolId?: string | null, requestId?: string): Promise<void> {

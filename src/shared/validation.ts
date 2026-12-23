@@ -62,9 +62,50 @@ export interface SchoolDraftInput {
   contactEmail: string;
   phone?: string;
   address?: string;
+  proprietorName?: string;
+  proprietorPhone?: string;
+  proprietorEmail?: string;
+  logoDataUrl?: string;
 }
 
-export function validateSchoolDraft(input: Partial<SchoolDraftInput>): ValidationResult<SchoolDraftInput> {
+export interface SchoolUpdateInput {
+  name: string;
+  code?: string;
+  region: string;
+  contactEmail: string;
+  phone?: string;
+  address?: string;
+  proprietorName?: string;
+  proprietorPhone?: string;
+  proprietorEmail?: string;
+}
+
+export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+export type AllowedImageMimeType = (typeof ALLOWED_IMAGE_MIME_TYPES)[number];
+export const MAX_IMAGE_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
+
+export function getUserAvatarInitial(fullName: string | null | undefined): string | null {
+  const cleaned = typeof fullName === 'string' ? fullName.trim() : '';
+  if (!cleaned) return null;
+  const firstWord = cleaned.split(/\s+/)[0] ?? '';
+  const firstChar = firstWord.charAt(0);
+  return firstChar ? firstChar.toUpperCase() : null;
+}
+
+export function getSchoolInitials(schoolName: string | null | undefined): string {
+  const cleaned = typeof schoolName === 'string' ? schoolName.trim() : '';
+  if (!cleaned) return 'ED';
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  if (words.length === 1) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return `${words[0].charAt(0)}${words[1].charAt(0)}`.toUpperCase();
+}
+
+export function validateSchoolDraft(
+  input: Partial<SchoolDraftInput>,
+  options?: { requireLogo?: boolean; requireProprietor?: boolean },
+): ValidationResult<SchoolDraftInput> {
   const errors: Record<string, string> = {};
   const name = sanitizePlainText(input.name, 120);
   const code = sanitizePlainText(input.code, 20).toUpperCase();
@@ -72,9 +113,13 @@ export function validateSchoolDraft(input: Partial<SchoolDraftInput>): Validatio
   const contactEmail = sanitizePlainText(input.contactEmail, 254).toLowerCase();
   const phone = sanitizePlainText(input.phone, 40);
   const address = sanitizePlainText(input.address, 255);
+  const proprietorName = sanitizePlainText(input.proprietorName, 150);
+  const proprietorPhone = sanitizePlainText(input.proprietorPhone, 40);
+  const proprietorEmail = sanitizePlainText(input.proprietorEmail, 254).toLowerCase();
+  const logoDataUrl = typeof input.logoDataUrl === 'string' ? input.logoDataUrl.trim() : '';
 
   if (name.length < 3) {
-    errors.name = 'Enter a school name of at least 3 characters.';
+    errors.name = "Please enter the school's official name (at least 3 characters).";
   }
   if (!isValidSchoolCode(code)) {
     errors.code = 'Use 3 to 20 uppercase letters, numbers, or hyphens.';
@@ -84,6 +129,24 @@ export function validateSchoolDraft(input: Partial<SchoolDraftInput>): Validatio
   }
   if (!isValidEmail(contactEmail)) {
     errors.contactEmail = 'Enter a valid administrative email address.';
+  }
+  if (options?.requireProprietor) {
+    if (proprietorName.length < 2) {
+      errors.proprietorName = "Enter the proprietor's full name.";
+    }
+    if (proprietorPhone.length < 7) {
+      errors.proprietorPhone = "Enter the proprietor's contact phone number.";
+    }
+    if (!isValidEmail(proprietorEmail)) {
+      errors.proprietorEmail = "Enter a valid proprietor email address.";
+    }
+  } else {
+    if (proprietorEmail && !isValidEmail(proprietorEmail)) {
+      errors.proprietorEmail = "Enter a valid proprietor email address.";
+    }
+  }
+  if (options?.requireLogo && !logoDataUrl) {
+    errors.logo = 'Please upload a school logo (JPG, PNG, or WebP, max 2 MB).';
   }
 
   if (Object.keys(errors).length > 0) {
@@ -97,11 +160,66 @@ export function validateSchoolDraft(input: Partial<SchoolDraftInput>): Validatio
     contactEmail,
     ...(phone ? { phone } : {}),
     ...(address ? { address } : {}),
+    ...(proprietorName ? { proprietorName } : {}),
+    ...(proprietorPhone ? { proprietorPhone } : {}),
+    ...(proprietorEmail ? { proprietorEmail } : {}),
+    ...(logoDataUrl ? { logoDataUrl } : {}),
   };
 
   return {
     ok: true,
     value,
+    errors: {},
+  };
+}
+
+export function validateSchoolUpdate(
+  input: Partial<SchoolUpdateInput>,
+): ValidationResult<SchoolUpdateInput> {
+  const errors: Record<string, string> = {};
+  const name = sanitizePlainText(input.name, 120);
+  const code = sanitizePlainText(input.code, 20).toUpperCase();
+  const region = sanitizePlainText(input.region, 80);
+  const contactEmail = sanitizePlainText(input.contactEmail, 254).toLowerCase();
+  const phone = sanitizePlainText(input.phone, 40);
+  const address = sanitizePlainText(input.address, 255);
+  const proprietorName = sanitizePlainText(input.proprietorName, 150);
+  const proprietorPhone = sanitizePlainText(input.proprietorPhone, 40);
+  const proprietorEmail = sanitizePlainText(input.proprietorEmail, 254).toLowerCase();
+
+  if (name.length < 3) {
+    errors.name = "Please enter the school's official name (at least 3 characters).";
+  }
+  if (input.code !== undefined && !isValidSchoolCode(code)) {
+    errors.code = 'Use 3 to 20 uppercase letters, numbers, or hyphens.';
+  }
+  if (region.length < 2) {
+    errors.region = 'Select a Ghana administrative region.';
+  }
+  if (!isValidEmail(contactEmail)) {
+    errors.contactEmail = 'Enter a valid administrative email address.';
+  }
+  if (proprietorEmail && !isValidEmail(proprietorEmail)) {
+    errors.proprietorEmail = "Enter a valid proprietor email address.";
+  }
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, errors };
+  }
+
+  return {
+    ok: true,
+    value: {
+      name,
+      ...(input.code !== undefined ? { code } : {}),
+      region,
+      contactEmail,
+      ...(phone ? { phone } : {}),
+      ...(address ? { address } : {}),
+      ...(proprietorName ? { proprietorName } : {}),
+      ...(proprietorPhone ? { proprietorPhone } : {}),
+      ...(proprietorEmail ? { proprietorEmail } : {}),
+    },
     errors: {},
   };
 }

@@ -46,6 +46,9 @@ import {
   type SubscriptionsRepository,
 } from './modules/subscriptions/repository.ts';
 import { createSubscriptionsRouter } from './modules/subscriptions/routes.ts';
+import type { PhotoStorageAdapter } from './modules/storage/index.ts';
+import { LocalDiskPhotoStorageAdapter } from './modules/storage/localAdapter.ts';
+import { createMediaRouter } from './modules/storage/routes.ts';
 import { createArchitectureRouter } from './routes/architectureRoutes.ts';
 import { createHealthRouter } from './routes/healthRoutes.ts';
 
@@ -62,6 +65,7 @@ export interface ApiAppOverrides {
   smsRepo?: SmsRepository;
   smsProvider?: SmsProviderAdapter;
   certificatesRepo?: CertificatesRepository;
+  storage?: PhotoStorageAdapter;
 }
 
 export function createApiApp(
@@ -81,24 +85,27 @@ export function createApiApp(
   const communicationsRepo = overrides.communicationsRepo ?? new PrismaCommunicationsRepository();
   const smsRepo = overrides.smsRepo ?? new PrismaSmsRepository();
   const certificatesRepo = overrides.certificatesRepo ?? new PrismaCertificatesRepository();
+  const storage = overrides.storage ?? new LocalDiskPhotoStorageAdapter(env.storageLocalDir);
 
   const authService = new AuthService({
     repo: authRepo,
     auditRepo,
     databaseConfigured: env.databaseConfigured,
+    storage,
   });
 
   const schoolService = new SchoolService({
     repo: schoolRepo,
     auditRepo,
     databaseConfigured: env.databaseConfigured,
+    storage,
   });
 
   app.disable('x-powered-by');
   app.use(createSecurityMiddleware(env));
   app.use(
     express.json({
-      limit: '1mb',
+      limit: '4mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
       },
@@ -111,6 +118,16 @@ export function createApiApp(
 
   // Phase 2 — Identity, Tenancy, Schools & Audit
   app.use('/api/v1/auth', createAuthRouter(authService));
+  app.use(
+    '/api/v1/media',
+    createMediaRouter({
+      authService,
+      authRepo,
+      schoolRepo,
+      storage,
+      databaseConfigured: env.databaseConfigured,
+    }),
+  );
   app.use('/api/v1/schools', createPlatformSchoolsRouter(authService, schoolService));
   app.use('/api/v1/school', createTenantSchoolRouter(authService, schoolService));
   app.use(

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { PortalId } from './shared/types.ts';
 import { AuthProvider } from './context/AuthContext.tsx';
+import { ToastProvider } from './context/ToastContext.tsx';
+import { ToastContainer } from './components/ui/ToastContainer.tsx';
 import { AuthModal } from './components/auth/AuthModal.tsx';
 import { PortalSelector } from './portals/PortalSelector.tsx';
 import { SuperAdminPortal } from './portals/SuperAdminPortal.tsx';
@@ -76,9 +78,12 @@ function AppContent() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <AppContent />
-      <AuthModal />
-    </AuthProvider>
+    <ToastProvider>
+      <AuthProvider>
+        <AppContent />
+        <AuthModal />
+        <ToastContainer />
+      </AuthProvider>
+    </ToastProvider>
   );
 }

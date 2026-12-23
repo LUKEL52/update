@@ -15,7 +15,11 @@ import type { CommunicationsRepository } from '../src/server/modules/communicati
 import type { ExamsRepository } from '../src/server/modules/exams/repository.ts';
 import type { FinanceRepository } from '../src/server/modules/finance/repository.ts';
 import type { SchoolRepository } from '../src/server/modules/schools/repository.ts';
+import { InMemoryPhotoStorageAdapter } from '../src/server/modules/storage/localAdapter.ts';
 import { validateCreateSchoolMembership } from '../src/shared/validation.ts';
+
+const TEST_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 import type {
   ExamDto,
   ExamScoreDto,
@@ -137,6 +141,14 @@ function createSecurityRepos() {
       const u = users.get(userId);
       return u ? toUserDto(u) : null;
     },
+    async updateUserAvatar(userId, avatarObjectKey) {
+      const u = users.get(userId);
+      if (!u) throw new Error('USER_NOT_FOUND');
+      u.avatarObjectKey = avatarObjectKey;
+      u.avatarUrl = avatarObjectKey ? `/api/v1/media/users/${userId}/avatar` : null;
+      u.updatedAt = new Date().toISOString();
+      return toUserDto(u);
+    },
     async listMembershipsForUser(userId) {
       return Array.from(memberships.values())
         .filter((m) => m.userId === userId)
@@ -184,14 +196,20 @@ function createSecurityRepos() {
     },
     async createSchool(input) {
       const now = new Date().toISOString();
+      const id = crypto.randomUUID();
       const s: SchoolRecordDto = {
-        id: crypto.randomUUID(),
+        id,
         code: input.code,
         name: input.name,
         region: input.region,
+        logoObjectKey: input.logoObjectKey ?? null,
+        logoUrl: input.logoObjectKey ? `/api/v1/media/schools/${id}/logo` : null,
         contactEmail: input.contactEmail,
         phone: input.phone ?? null,
         address: input.address ?? null,
+        proprietorName: input.proprietorName ?? null,
+        proprietorPhone: input.proprietorPhone ?? null,
+        proprietorEmail: input.proprietorEmail ?? null,
         status: 'pending_activation',
         createdAt: now,
         updatedAt: now,
@@ -205,11 +223,103 @@ function createSecurityRepos() {
       schools.set(schoolId, updated);
       return updated;
     },
+    async updateSchoolDetails(schoolId, input) {
+      const s = schools.get(schoolId)!;
+      const updated: SchoolRecordDto = {
+        ...s,
+        name: input.name,
+        code: input.code ?? s.code,
+        region: input.region,
+        contactEmail: input.contactEmail,
+        phone: input.phone ?? null,
+        address: input.address ?? null,
+        proprietorName: input.proprietorName ?? null,
+        proprietorPhone: input.proprietorPhone ?? null,
+        proprietorEmail: input.proprietorEmail ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      schools.set(schoolId, updated);
+      return updated;
+    },
+    async updateSchoolLogo(schoolId, logoObjectKey) {
+      const s = schools.get(schoolId)!;
+      const updated: SchoolRecordDto = {
+        ...s,
+        logoObjectKey,
+        logoUrl: logoObjectKey ? `/api/v1/media/schools/${schoolId}/logo` : null,
+        updatedAt: new Date().toISOString(),
+      };
+      schools.set(schoolId, updated);
+      return updated;
+    },
     async updateSchoolSettings(schoolId, input) {
       const s = schools.get(schoolId)!;
       const updated = { ...s, ...input, updatedAt: new Date().toISOString() };
       schools.set(schoolId, updated);
       return updated;
+    },
+    async getCommandCentreSummary() {
+      const all = Array.from(schools.values());
+      return {
+        totals: {
+          totalSchools: all.length,
+          activeSchools: all.filter((s) => s.status === 'active').length,
+          pendingSchools: all.filter((s) => s.status === 'pending_activation').length,
+          suspendedSchools: all.filter((s) => s.status === 'suspended').length,
+          totalStudents: 0,
+          totalTeachersAndStaff: 0,
+          subscriptionRevenueGhs: 0,
+          outstandingPaymentsGhs: 0,
+          approachingDueCount: 0,
+          overdueCount: 0,
+        },
+        schools: all.map((s) => ({
+          id: s.id,
+          code: s.code,
+          name: s.name,
+          region: s.region,
+          logoObjectKey: s.logoObjectKey ?? null,
+          logoUrl: s.logoUrl ?? null,
+          proprietorName: s.proprietorName ?? null,
+          proprietorPhone: s.proprietorPhone ?? null,
+          proprietorEmail: s.proprietorEmail ?? null,
+          contactEmail: s.contactEmail,
+          phone: s.phone,
+          enrolledStudents: 0,
+          teachersAndStaff: 0,
+          subscriptionStatus: 'none' as const,
+          subscriptionPlanName: null,
+          subscriptionDueDate: null,
+          subscriptionAmountGhs: 0,
+          schoolStatus: s.status,
+          createdAt: s.createdAt,
+        })),
+        notifications: [],
+      };
+    },
+    async getSchoolProfile(schoolId) {
+      const school = schools.get(schoolId);
+      if (!school) return null;
+      return {
+        school,
+        stats: {
+          enrolledStudents: 0,
+          teachersCount: 0,
+          staffCount: 0,
+          totalMembers: 0,
+        },
+        currentSubscription: null,
+        subscriptionHistory: [],
+        sms: {
+          creditBalance: 0,
+          senderId: null,
+          unitCostGhs: 0,
+          totalTopUpsGhs: 0,
+          totalDispatches: 0,
+          recentDispatchCount: 0,
+        },
+        recentAuditLogs: audits.filter((a) => a.schoolId === schoolId).slice(0, 20),
+      };
     },
     async listSchoolMemberships(schoolId) {
       return Array.from(memberships.values())
@@ -582,6 +692,7 @@ describe('Security Hardening — Audit Immutability, Metadata Redaction & Tenant
           examsRepo: repos.examsRepo,
           communicationsRepo: repos.communicationsRepo,
           certificatesRepo: repos.certificatesRepo,
+          storage: new InMemoryPhotoStorageAdapter(),
         },
       );
 
@@ -612,6 +723,7 @@ describe('Security Hardening — Audit Immutability, Metadata Redaction & Tenant
             code,
             region: 'Greater Accra',
             contactEmail: `${code.toLowerCase()}@example.gh`,
+            logoDataUrl: TEST_PNG_DATA_URL,
           }),
         });
         return ((await r.json()) as { data: SchoolRecordDto }).data.id;

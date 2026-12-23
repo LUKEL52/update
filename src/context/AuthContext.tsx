@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { PermissionKey } from '../shared/permissions.ts';
-import type { AuthSessionDto, BootstrapStatusDto } from '../shared/types.ts';
+import type { AuthSessionDto, BootstrapStatusDto, UserIdentityDto } from '../shared/types.ts';
 import type { BootstrapAdminInput, LoginInput } from '../shared/validation.ts';
 import { apiClient, ApiClientError } from '../services/apiClient.ts';
 
@@ -22,10 +22,14 @@ export interface AuthContextValue {
   loadingStatus: boolean;
   authModalOpen: boolean;
   authModalMode: AuthModalMode;
+  avatarVersion: number;
+  logoVersion: number;
   openAuthModal: (mode?: AuthModalMode) => void;
   closeAuthModal: () => void;
   refreshBootstrapStatus: () => Promise<void>;
   refreshSession: () => Promise<void>;
+  updateSessionUser: (user: UserIdentityDto) => void;
+  bumpLogoVersion: () => void;
   login: (input: LoginInput) => Promise<AuthSessionDto>;
   bootstrapAdmin: (input: BootstrapAdminInput) => Promise<AuthSessionDto>;
   switchMembership: (membershipId: string) => Promise<AuthSessionDto>;
@@ -42,6 +46,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
+  const [avatarVersion, setAvatarVersion] = useState(0);
+  const [logoVersion, setLogoVersion] = useState(0);
 
   const refreshBootstrapStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -95,6 +101,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
   }, [token]);
+
+  const updateSessionUser = useCallback((user: UserIdentityDto) => {
+    setSession((prev) => (prev ? { ...prev, user } : prev));
+    setAvatarVersion((v) => v + 1);
+  }, []);
+
+  const bumpLogoVersion = useCallback(() => {
+    setLogoVersion((v) => v + 1);
+  }, []);
 
   const login = useCallback(async (input: LoginInput): Promise<AuthSessionDto> => {
     const res = await apiClient.login(input);
@@ -167,10 +182,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loadingStatus,
       authModalOpen,
       authModalMode,
+      avatarVersion,
+      logoVersion,
       openAuthModal,
       closeAuthModal,
       refreshBootstrapStatus,
       refreshSession,
+      updateSessionUser,
+      bumpLogoVersion,
       login,
       bootstrapAdmin,
       switchMembership,
@@ -184,10 +203,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loadingStatus,
       authModalOpen,
       authModalMode,
+      avatarVersion,
+      logoVersion,
       openAuthModal,
       closeAuthModal,
       refreshBootstrapStatus,
       refreshSession,
+      updateSessionUser,
+      bumpLogoVersion,
       login,
       bootstrapAdmin,
       switchMembership,

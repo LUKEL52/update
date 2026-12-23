@@ -9,9 +9,11 @@ import {
   EmptyState,
   FormField,
   PageHeader,
+  SchoolLogoBadge,
   Select,
 } from '../components/ui/index.ts';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { ApiClientError } from '../services/apiClient.ts';
 import { domainApi } from '../services/domainApi.ts';
 import { phase6Api } from '../services/phase6Api.ts';
@@ -40,6 +42,7 @@ export function ParentPortal({
   onSwitchPortal: (target: PortalId | 'selector') => void;
 }) {
   const { token, session, bootstrapStatus, openAuthModal, hasPermission } = useAuth();
+  const toast = useToast();
   const [activeNav, setActiveNav] = useState('overview');
 
   const dbReady = bootstrapStatus?.databaseConfigured === true;
@@ -98,8 +101,11 @@ export function ParentPortal({
     try {
       setReport(await domainApi.getReportCard(token, selectedStudentId, selectedTermId));
     } catch (err) {
+      const msg =
+        err instanceof ApiClientError ? err.message : 'Unable to load published report card.';
       setReport(null);
-      setReportErr(err instanceof ApiClientError ? err.message : 'Unable to load published report card.');
+      setReportErr(msg);
+      toast.error(msg);
     }
   };
 
@@ -135,11 +141,34 @@ export function ParentPortal({
     >
       {activeNav === 'overview' && (
         <>
-          <PageHeader
-            meta="Portal 04 · Phases 3–6"
-            title="Parent & Guardian Portal"
-            description="Private family workspace for viewing linked children, published terminal report cards, certificates, official announcements, and GHS fee statements."
-          />
+          <div className="flex items-center gap-4 rounded-xl border border-slate-200 bg-white p-5">
+            {session?.activeMembership?.schoolId && (
+              <SchoolLogoBadge
+                schoolId={session.activeMembership.schoolId}
+                schoolName={session.activeMembership.schoolName}
+                logoUrl={session.activeMembership.schoolLogoUrl}
+                hasLogo={Boolean(
+                  session.activeMembership.schoolLogoObjectKey ||
+                    session.activeMembership.schoolLogoUrl,
+                )}
+                size="lg"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-brand-700">
+                Portal 04 · Family Workspace
+              </p>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 truncate">
+                {session?.activeMembership?.schoolName
+                  ? `${session.activeMembership.schoolName} — Parent Portal`
+                  : 'Parent & Guardian Portal'}
+              </h1>
+              <p className="mt-0.5 text-sm text-slate-500">
+                Private family workspace for viewing linked children, published terminal report
+                cards, certificates, official announcements, and GHS fee statements.
+              </p>
+            </div>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <Card title="Private guardian access">
               <p className="text-sm text-slate-600 leading-relaxed">

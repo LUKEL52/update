@@ -59,16 +59,20 @@ enum RoleKey {
 }
 
 model School {
-  id           String       @id @default(uuid()) @db.Char(36)
-  code         String       @unique @db.VarChar(20)
-  name         String       @db.VarChar(120)
-  region       String       @db.VarChar(80)
-  contactEmail String?      @map("contact_email") @db.VarChar(254)
-  phone        String?      @db.VarChar(40)
-  address      String?      @db.VarChar(255)
-  status       SchoolStatus @default(PENDING_ACTIVATION)
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  id              String       @id @default(uuid()) @db.Char(36)
+  code            String       @unique @db.VarChar(20)
+  name            String       @db.VarChar(120)
+  region          String       @db.VarChar(80)
+  logoObjectKey   String?      @map("logo_object_key") @db.VarChar(255)
+  contactEmail    String?      @map("contact_email") @db.VarChar(254)
+  phone           String?      @db.VarChar(40)
+  address         String?      @db.VarChar(255)
+  proprietorName  String?      @map("proprietor_name") @db.VarChar(150)
+  proprietorPhone String?      @map("proprietor_phone") @db.VarChar(40)
+  proprietorEmail String?      @map("proprietor_email") @db.VarChar(254)
+  status          SchoolStatus @default(PENDING_ACTIVATION)
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
 
   memberships        SchoolMembership[]
   auditLogs          AuditLog[]
@@ -104,6 +108,7 @@ model User {
   id               String   @id @default(uuid()) @db.Char(36)
   email            String   @unique @db.VarChar(254)
   fullName         String   @map("full_name") @db.VarChar(150)
+  avatarObjectKey  String?  @map("avatar_object_key") @db.VarChar(255)
   passwordHash     String?  @map("password_hash") @db.Text
   isPlatformActive Boolean  @default(true) @map("is_platform_active")
   createdAt        DateTime @default(now()) @map("created_at")

@@ -8,8 +8,16 @@ export interface ModalProps {
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
   maxWidthClass?: string;
 }
+
+const MODAL_SIZE_CLASS: Record<NonNullable<ModalProps['size']>, string> = {
+  sm: 'max-w-md',
+  md: 'max-w-lg',
+  lg: 'max-w-2xl',
+  xl: 'max-w-4xl',
+};
 
 export function Modal({
   open,
@@ -18,8 +26,10 @@ export function Modal({
   onClose,
   footer,
   children,
-  maxWidthClass = 'max-w-lg',
+  size,
+  maxWidthClass,
 }: ModalProps) {
+  const resolvedMaxWidth = maxWidthClass ?? (size ? MODAL_SIZE_CLASS[size] : 'max-w-lg');
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -46,7 +56,7 @@ export function Modal({
         aria-hidden="true"
       />
       <div
-        className={`relative z-10 w-full ${maxWidthClass} rounded-lg bg-white border border-slate-200 shadow-lg max-h-[90vh] flex flex-col`}
+        className={`relative z-10 w-full ${resolvedMaxWidth} rounded-lg bg-white border border-slate-200 shadow-lg max-h-[90vh] flex flex-col`}
       >
         <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-200">
           <div className="min-w-0">

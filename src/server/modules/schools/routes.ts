@@ -6,6 +6,7 @@ import {
   validateCreateSchoolMembership,
   validateSchoolDraft,
   validateSchoolSettings,
+  validateSchoolUpdate,
 } from '../../../shared/validation.ts';
 import { HttpError } from '../../middleware/errorHandler.ts';
 import {
@@ -31,6 +32,20 @@ export function createPlatformSchoolsRouter(authService: AuthService, schoolServ
 
   router.use(requireAuth);
 
+  // IMPORTANT: register /command-centre before /:schoolId/* routes
+  router.get(
+    '/command-centre',
+    requirePermission('platform.schools.read'),
+    async (_req, res, next) => {
+      try {
+        const summary = await schoolService.getCommandCentreSummary();
+        res.status(200).json({ data: summary });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   router.get('/', requirePermission('platform.schools.read'), async (_req, res, next) => {
     try {
       const schools = await schoolService.listAllSchools();
@@ -42,7 +57,7 @@ export function createPlatformSchoolsRouter(authService: AuthService, schoolServ
 
   router.post('/', requirePermission('platform.schools.manage'), async (req: RequestWithAuth, res, next) => {
     try {
-      const validated = validateSchoolDraft(req.body ?? {});
+      const validated = validateSchoolDraft(req.body ?? {}, { requireLogo: true });
       if (!validated.ok || !validated.value) {
         next(new HttpError(400, 'VALIDATION_ERROR', 'Check the school onboarding fields.', validated.errors));
         return;
@@ -58,6 +73,98 @@ export function createPlatformSchoolsRouter(authService: AuthService, schoolServ
       next(err);
     }
   });
+
+  router.get(
+    '/:schoolId/profile',
+    requirePermission('platform.schools.read'),
+    async (req, res, next) => {
+      try {
+        const { schoolId } = req.params;
+        if (!isValidUuid(schoolId)) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Invalid schoolId parameter.'));
+          return;
+        }
+        const profile = await schoolService.getSchoolProfile(schoolId);
+        res.status(200).json({ data: profile });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.patch(
+    '/:schoolId',
+    requirePermission('platform.schools.manage'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        const { schoolId } = req.params;
+        if (!isValidUuid(schoolId)) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Invalid schoolId parameter.'));
+          return;
+        }
+        const validated = validateSchoolUpdate(req.body ?? {});
+        if (!validated.ok || !validated.value) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Check the school details.', validated.errors));
+          return;
+        }
+        const school = await schoolService.updateSchoolDetails(
+          schoolId,
+          validated.value,
+          req.auth!.userId,
+          readRequestId(res),
+        );
+        res.status(200).json({ data: school });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/:schoolId/logo',
+    requirePermission('platform.schools.manage'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        const { schoolId } = req.params;
+        if (!isValidUuid(schoolId)) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Invalid schoolId parameter.'));
+          return;
+        }
+        const logoDataUrl = (req.body as { logoDataUrl?: unknown } | undefined)?.logoDataUrl;
+        const school = await schoolService.updateSchoolLogo(
+          schoolId,
+          logoDataUrl,
+          req.auth!.userId,
+          readRequestId(res),
+        );
+        res.status(200).json({ data: school });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.delete(
+    '/:schoolId/logo',
+    requirePermission('platform.schools.manage'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        const { schoolId } = req.params;
+        if (!isValidUuid(schoolId)) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Invalid schoolId parameter.'));
+          return;
+        }
+        const school = await schoolService.removeSchoolLogo(
+          schoolId,
+          req.auth!.userId,
+          readRequestId(res),
+        );
+        res.status(200).json({ data: school });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.patch(
     '/:schoolId/status',

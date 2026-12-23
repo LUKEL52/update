@@ -12,6 +12,7 @@ import {
   type DataTableColumn,
 } from '../../components/ui/index.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
 import { ApiClientError } from '../../services/apiClient.ts';
 import { domainApi } from '../../services/domainApi.ts';
 import type {
@@ -45,6 +46,7 @@ export function SchoolAcademicsViews({
   renderGate: (title: string, description: string) => React.ReactNode;
 }) {
   const { token, session, bootstrapStatus, hasPermission } = useAuth();
+  const toast = useToast();
   const dbReady = bootstrapStatus?.databaseConfigured === true;
   const isSchool = session?.activeMembership?.scope === 'school';
 
@@ -155,6 +157,7 @@ export function SchoolAcademicsViews({
     setFieldErrs({});
     setSaving(true);
     try {
+      let successMessage = 'Record saved successfully.';
       if (modalKind === 'student') {
         const v = validateStudent({
           admissionNumber: f1,
@@ -166,9 +169,11 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted student fields.');
           return;
         }
         await domainApi.createStudent(token, v.value);
+        successMessage = 'Student enrolled successfully.';
       } else if (modalKind === 'teacher') {
         const v = validateTeacherProfile({
           staffCode: f1,
@@ -179,9 +184,11 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted teacher fields.');
           return;
         }
         await domainApi.createTeacher(token, v.value);
+        successMessage = 'Teacher profile added successfully.';
       } else if (modalKind === 'guardian') {
         const v = validateGuardian({
           fullName: f1,
@@ -191,9 +198,11 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted guardian fields.');
           return;
         }
         await domainApi.createGuardian(token, v.value);
+        successMessage = 'Guardian added successfully.';
       } else if (modalKind === 'link') {
         await domainApi.linkGuardian(token, {
           studentId: f1,
@@ -201,6 +210,7 @@ export function SchoolAcademicsViews({
           relationship: f3 || 'Parent',
           isPrimary: true,
         });
+        successMessage = 'Guardian linked to student.';
       } else if (modalKind === 'class') {
         const v = validateSchoolClass({
           name: f1,
@@ -210,16 +220,20 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted class fields.');
           return;
         }
         await domainApi.createClass(token, v.value);
+        successMessage = 'Class created successfully.';
       } else if (modalKind === 'subject') {
         const v = validateSubject({ code: f1, name: f2, isCore: f3 !== 'elective' });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted subject fields.');
           return;
         }
         await domainApi.createSubject(token, v.value);
+        successMessage = 'Subject added successfully.';
       } else if (modalKind === 'year') {
         const v = validateAcademicYear({
           label: f1,
@@ -229,9 +243,11 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted academic year fields.');
           return;
         }
         await domainApi.createYear(token, v.value);
+        successMessage = 'Academic year created successfully.';
       } else if (modalKind === 'term') {
         const v = validateAcademicTerm({
           academicYearId: f1,
@@ -242,20 +258,27 @@ export function SchoolAcademicsViews({
         });
         if (!v.ok || !v.value) {
           setFieldErrs(v.errors);
+          toast.error('Please fix the highlighted term fields.');
           return;
         }
         await domainApi.createTerm(token, v.value);
+        successMessage = 'Academic term added successfully.';
       } else if (modalKind === 'assignment') {
         await domainApi.createAssignment(token, { classId: f1, subjectId: f2, teacherId: f3 });
+        successMessage = 'Teacher assigned successfully.';
       }
       resetModal(null);
+      toast.success(successMessage);
       await loadData();
     } catch (err) {
       if (err instanceof ApiClientError) {
         if (err.fields) setFieldErrs(err.fields);
         setFormErr(err.message);
+        toast.error(err.message);
       } else {
-        setFormErr('Could not save record.');
+        const msg = 'Could not save record.';
+        setFormErr(msg);
+        toast.error(msg);
       }
     } finally {
       setSaving(false);

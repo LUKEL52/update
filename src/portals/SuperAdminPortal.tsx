@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Bell, Eye, Plus, Search, Upload } from 'lucide-react';
 import { PortalShell, type PortalNavItem } from '../components/layout/PortalShell.tsx';
+import { SchoolProfileView } from './admin/SchoolProfileView.tsx';
 import { SmsBillingView } from './admin/SmsBillingView.tsx';
 import { SubscriptionsView } from './admin/SubscriptionsView.tsx';
 import {
   Button,
   Card,
+  ConfirmModal,
   DataTable,
   EduvoLogo,
   EduvoMark,
@@ -13,6 +16,7 @@ import {
   Input,
   Modal,
   PageHeader,
+  SchoolLogoBadge,
   Select,
   Tabs,
   Textarea,
@@ -20,10 +24,13 @@ import {
 } from '../components/ui/index.ts';
 import { GHANA_REGIONS } from '../config/appConfig.ts';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { apiClient, ApiClientError } from '../services/apiClient.ts';
 import { ROLE_PERMISSIONS } from '../shared/permissions.ts';
 import type {
   AuditLogDto,
+  CommandCentreSchoolRowDto,
+  CommandCentreSummaryDto,
   DomainModuleSpec,
   HealthCheckResponse,
   Phase1ChecklistItem,
@@ -34,6 +41,8 @@ import type {
   SchoolStatus,
 } from '../shared/types.ts';
 import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_IMAGE_UPLOAD_BYTES,
   SCHOOL_ROLE_KEYS,
   validateCreateSchoolMembership,
   validateSchoolDraft,
@@ -75,13 +84,19 @@ function formatDateTime(iso: string): string {
   });
 }
 
+function formatGhs(amount: number): string {
+  return `GH₵ ${amount.toLocaleString('en-GH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 export function SuperAdminPortal({
   onSwitchPortal,
 }: {
   onSwitchPortal: (target: PortalId | 'selector') => void;
 }) {
   const { token, session, bootstrapStatus, openAuthModal, hasPermission } = useAuth();
+  const toast = useToast();
   const [activeNav, setActiveNav] = useState('overview');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthCheckResponse | null>(null);
   const [modules, setModules] = useState<DomainModuleSpec[]>([]);
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
@@ -90,13 +105,28 @@ export function SuperAdminPortal({
   const [error, setError] = useState<string | null>(null);
   const [moduleFilter, setModuleFilter] = useState<'all' | 'implemented' | 'planned'>('all');
 
+  // Command Centre state
+  const [commandCentre, setCommandCentre] = useState<CommandCentreSummaryDto | null>(null);
+  const [ccLoading, setCcLoading] = useState(false);
+  const [ccError, setCcError] = useState<string | null>(null);
+  const [ccSearch, setCcSearch] = useState('');
+  const [ccStatusFilter, setCcStatusFilter] = useState<'all' | SchoolStatus>('all');
+  const [ccSortBy, setCcSortBy] = useState<'newest' | 'name' | 'students' | 'due_date'>('newest');
+  const [ccPage, setCcPage] = useState(1);
+  const CC_PAGE_SIZE = 10;
+
   // Phase 2 — Live Schools state
   const [schools, setSchools] = useState<SchoolRecordDto[]>([]);
   const [schoolsLoading, setSchoolsLoading] = useState(false);
   const [schoolsError, setSchoolsError] = useState<string | null>(null);
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null);
+  const [confirmStatusSchool, setConfirmStatusSchool] = useState<{
+    school: SchoolRecordDto;
+    nextStatus: SchoolStatus;
+  } | null>(null);
 
-  // Onboard School modal
+  // Register School modal (compulsory logo + separate proprietor fields)
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [onboardOpen, setOnboardOpen] = useState(false);
   const [onboardName, setOnboardName] = useState('');
   const [onboardCode, setOnboardCode] = useState('');
@@ -104,6 +134,11 @@ export function SuperAdminPortal({
   const [onboardEmail, setOnboardEmail] = useState('');
   const [onboardPhone, setOnboardPhone] = useState('');
   const [onboardAddress, setOnboardAddress] = useState('');
+  const [onboardPropName, setOnboardPropName] = useState('');
+  const [onboardPropPhone, setOnboardPropPhone] = useState('');
+  const [onboardPropEmail, setOnboardPropEmail] = useState('');
+  const [onboardLogoDataUrl, setOnboardLogoDataUrl] = useState<string | null>(null);
+  const [onboardLogoName, setOnboardLogoName] = useState<string | null>(null);
   const [onboardErrors, setOnboardErrors] = useState<Record<string, string>>({});
   const [onboardSubmitError, setOnboardSubmitError] = useState<string | null>(null);
   const [onboarding, setOnboarding] = useState(false);
@@ -166,6 +201,25 @@ export function SuperAdminPortal({
     }
   }, []);
 
+  const loadCommandCentre = useCallback(async () => {
+    if (!token || !hasPermission('platform.schools.read')) {
+      setCommandCentre(null);
+      return;
+    }
+    setCcLoading(true);
+    setCcError(null);
+    try {
+      const summary = await apiClient.getCommandCentre(token);
+      setCommandCentre(summary);
+    } catch (err) {
+      setCcError(
+        err instanceof ApiClientError ? err.message : 'Unable to load command centre summary.',
+      );
+    } finally {
+      setCcLoading(false);
+    }
+  }, [token, hasPermission]);
+
   const loadSchools = useCallback(async () => {
     if (!token || !hasPermission('platform.schools.read')) {
       setSchools([]);
@@ -209,29 +263,104 @@ export function SuperAdminPortal({
   }, [loadFoundationData]);
 
   useEffect(() => {
+    if (activeNav === 'overview' && canReadSchools) {
+      void loadCommandCentre();
+    }
     if (activeNav === 'schools' && canReadSchools) {
       void loadSchools();
     }
     if (activeNav === 'audit-logs' && canReadAudit) {
       void loadAuditLogs();
     }
-  }, [activeNav, canReadSchools, canReadAudit, loadSchools, loadAuditLogs]);
+  }, [activeNav, canReadSchools, canReadAudit, loadCommandCentre, loadSchools, loadAuditLogs]);
+
+  const handleOnboardLogoChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const normalizedType = file.type === 'image/jpg' ? 'image/jpeg' : file.type;
+    if (
+      !ALLOWED_IMAGE_MIME_TYPES.includes(normalizedType as (typeof ALLOWED_IMAGE_MIME_TYPES)[number])
+    ) {
+      const msg = 'Please upload a JPG, JPEG, PNG, or WebP school logo.';
+      setOnboardErrors((prev) => ({ ...prev, logo: msg }));
+      toast.error(msg);
+      event.target.value = '';
+      return;
+    }
+    if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+      const msg = 'School logo must be 2 MB or smaller.';
+      setOnboardErrors((prev) => ({ ...prev, logo: msg }));
+      toast.error(msg);
+      event.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setOnboardLogoDataUrl(reader.result);
+        setOnboardLogoName(file.name);
+        setOnboardErrors((prev) => {
+          const next = { ...prev };
+          delete next.logo;
+          return next;
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const focusFirstOnboardError = (errors: Record<string, string>) => {
+    const order = [
+      'logo',
+      'name',
+      'code',
+      'region',
+      'contactEmail',
+      'proprietorName',
+      'proprietorPhone',
+      'proprietorEmail',
+    ];
+    const idMap: Record<string, string> = {
+      logo: 'ob-logo-trigger',
+      name: 'ob-name',
+      code: 'ob-code',
+      region: 'ob-region',
+      contactEmail: 'ob-email',
+      proprietorName: 'ob-prop-name',
+      proprietorPhone: 'ob-prop-phone',
+      proprietorEmail: 'ob-prop-email',
+    };
+    const key = order.find((k) => errors[k]) ?? Object.keys(errors)[0];
+    if (!key) return;
+    const target = document.getElementById(idMap[key] ?? key);
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+  };
 
   const handleOnboardSchool = async (event: FormEvent) => {
     event.preventDefault();
     if (!token) return;
 
-    const validated = validateSchoolDraft({
-      name: onboardName,
-      code: onboardCode,
-      region: onboardRegion,
-      contactEmail: onboardEmail,
-      phone: onboardPhone,
-      address: onboardAddress,
-    });
+    const validated = validateSchoolDraft(
+      {
+        name: onboardName,
+        code: onboardCode,
+        region: onboardRegion,
+        contactEmail: onboardEmail,
+        phone: onboardPhone,
+        address: onboardAddress,
+        proprietorName: onboardPropName,
+        proprietorPhone: onboardPropPhone,
+        proprietorEmail: onboardPropEmail,
+        logoDataUrl: onboardLogoDataUrl ?? undefined,
+      },
+      { requireLogo: true, requireProprietor: true },
+    );
     if (!validated.ok || !validated.value) {
       setOnboardErrors(validated.errors);
-      setOnboardSubmitError(null);
+      setOnboardSubmitError('Please review the highlighted required fields before continuing.');
+      focusFirstOnboardError(validated.errors);
       return;
     }
 
@@ -248,31 +377,56 @@ export function SuperAdminPortal({
       setOnboardEmail('');
       setOnboardPhone('');
       setOnboardAddress('');
+      setOnboardPropName('');
+      setOnboardPropPhone('');
+      setOnboardPropEmail('');
+      setOnboardLogoDataUrl(null);
+      setOnboardLogoName(null);
+      toast.success('School registered successfully!');
+      if (activeNav === 'overview') {
+        void loadCommandCentre();
+      }
     } catch (err) {
       if (err instanceof ApiClientError) {
         if (err.fields) {
           setOnboardErrors(err.fields);
+          focusFirstOnboardError(err.fields);
         }
         setOnboardSubmitError(err.message);
+        toast.error(err.message);
       } else {
-        setOnboardSubmitError('Could not onboard school.');
+        const msg = 'Could not register school.';
+        setOnboardSubmitError(msg);
+        toast.error(msg);
       }
     } finally {
       setOnboarding(false);
     }
   };
 
-  const handleSchoolStatusChange = async (school: SchoolRecordDto, nextStatus: SchoolStatus) => {
-    if (!token) return;
+  const handleConfirmSchoolStatus = async () => {
+    if (!token || !confirmStatusSchool) return;
+    const { school, nextStatus } = confirmStatusSchool;
     setStatusBusyId(school.id);
     setSchoolsError(null);
     try {
       const updated = await apiClient.updateSchoolStatus(token, school.id, nextStatus);
       setSchools((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    } catch (err) {
-      setSchoolsError(
-        err instanceof ApiClientError ? err.message : 'Unable to update school status.',
+      setConfirmStatusSchool(null);
+      toast.success(
+        nextStatus === 'suspended'
+          ? `${school.name} has been suspended.`
+          : nextStatus === 'active'
+            ? `${school.name} is now active.`
+            : `Updated status for ${school.name}.`,
       );
+      if (activeNav === 'overview') {
+        void loadCommandCentre();
+      }
+    } catch (err) {
+      const msg = err instanceof ApiClientError ? err.message : 'Unable to update school status.';
+      setSchoolsError(msg);
+      toast.error(msg);
     } finally {
       setStatusBusyId(null);
     }
@@ -303,9 +457,9 @@ export function SuperAdminPortal({
         inviteSchool.id,
         validated.value,
       );
-      setInviteSuccess(
-        `Added ${created.userFullName} (${created.roleKeys.join(', ')}) to ${inviteSchool.name} with status ${created.status}.`,
-      );
+      const msg = `Added ${created.userFullName} (${created.roleKeys.join(', ')}) to ${inviteSchool.name}.`;
+      setInviteSuccess(msg);
+      toast.success(msg);
       setInviteName('');
       setInviteEmail('');
       setInvitePassword('');
@@ -315,13 +469,49 @@ export function SuperAdminPortal({
           setInviteErrors(err.fields);
         }
         setInviteSubmitError(err.message);
+        toast.error(err.message);
       } else {
-        setInviteSubmitError('Could not add leadership membership.');
+        const msg = 'Could not add leadership membership.';
+        setInviteSubmitError(msg);
+        toast.error(msg);
       }
     } finally {
       setInviting(false);
     }
   };
+
+  const filteredCcSchools = useMemo(() => {
+    const rows = commandCentre?.schools ?? [];
+    const term = ccSearch.trim().toLowerCase();
+    const filtered = rows.filter((s) => {
+      if (ccStatusFilter !== 'all' && s.schoolStatus !== ccStatusFilter) return false;
+      if (!term) return true;
+      return (
+        s.name.toLowerCase().includes(term) ||
+        s.code.toLowerCase().includes(term) ||
+        s.region.toLowerCase().includes(term) ||
+        (s.proprietorName ?? '').toLowerCase().includes(term)
+      );
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      if (ccSortBy === 'name') return a.name.localeCompare(b.name);
+      if (ccSortBy === 'students') return b.enrolledStudents - a.enrolledStudents;
+      if (ccSortBy === 'due_date') {
+        const ad = a.subscriptionDueDate ?? '9999-12-31';
+        const bd = b.subscriptionDueDate ?? '9999-12-31';
+        return ad.localeCompare(bd);
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+    return sorted;
+  }, [commandCentre, ccSearch, ccStatusFilter, ccSortBy]);
+
+  const ccTotalPages = Math.max(1, Math.ceil(filteredCcSchools.length / CC_PAGE_SIZE));
+  const paginatedCcSchools = useMemo(() => {
+    const safePage = Math.min(ccPage, ccTotalPages);
+    const start = (safePage - 1) * CC_PAGE_SIZE;
+    return filteredCcSchools.slice(start, start + CC_PAGE_SIZE);
+  }, [filteredCcSchools, ccPage, ccTotalPages]);
 
   const filteredModules = modules.filter((mod) =>
     moduleFilter === 'all' ? true : mod.status === moduleFilter,
@@ -444,22 +634,130 @@ export function SuperAdminPortal({
     },
   ];
 
+  const commandCentreColumns: DataTableColumn<CommandCentreSchoolRowDto>[] = [
+    {
+      key: 'school',
+      header: 'School',
+      render: (row) => (
+        <button
+          type="button"
+          onClick={() => setSelectedSchoolId(row.id)}
+          className="flex items-center gap-3 text-left group cursor-pointer"
+        >
+          <SchoolLogoBadge
+            schoolId={row.id}
+            schoolName={row.name}
+            logoUrl={row.logoUrl}
+            hasLogo={Boolean(row.logoObjectKey || row.logoUrl)}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <p className="font-semibold text-slate-900 group-hover:text-brand-700 truncate">
+              {row.name}
+            </p>
+            <p className="text-xs text-slate-500">
+              {row.code} · {row.region}
+            </p>
+          </div>
+        </button>
+      ),
+    },
+    {
+      key: 'proprietor',
+      header: 'Proprietor',
+      render: (row) => (
+        <div>
+          <p className="text-sm text-slate-800">{row.proprietorName ?? '—'}</p>
+          <p className="text-xs text-slate-500">{row.proprietorPhone ?? row.proprietorEmail ?? ''}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'students',
+      header: 'Students',
+      numeric: true,
+      render: (row) => row.enrolledStudents.toLocaleString(),
+    },
+    {
+      key: 'staff',
+      header: 'Staff',
+      numeric: true,
+      render: (row) => row.teachersAndStaff.toLocaleString(),
+    },
+    {
+      key: 'subscription',
+      header: 'Subscription',
+      render: (row) => (
+        <div>
+          <p className="text-xs font-medium capitalize text-slate-800">
+            {row.subscriptionStatus === 'none'
+              ? 'No plan'
+              : row.subscriptionStatus.replace('_', ' ')}
+          </p>
+          <p className="text-xs text-slate-500">{row.subscriptionDueDate ?? '—'}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (row) => (
+        <span className={`text-xs font-semibold whitespace-nowrap ${SCHOOL_STATUS_TONES[row.schoolStatus]}`}>
+          {SCHOOL_STATUS_LABELS[row.schoolStatus]}
+        </span>
+      ),
+    },
+    {
+      key: 'view',
+      header: '',
+      render: (row) => (
+        <Button variant="ghost" size="sm" onClick={() => setSelectedSchoolId(row.id)}>
+          <Eye className="h-3.5 w-3.5" />
+          Profile
+        </Button>
+      ),
+    },
+  ];
+
   const schoolColumns: DataTableColumn<SchoolRecordDto>[] = [
     {
       key: 'name',
       header: 'School',
       render: (row) => (
+        <button
+          type="button"
+          onClick={() => setSelectedSchoolId(row.id)}
+          className="flex items-center gap-3 text-left group cursor-pointer"
+        >
+          <SchoolLogoBadge
+            schoolId={row.id}
+            schoolName={row.name}
+            logoUrl={row.logoUrl}
+            hasLogo={Boolean(row.logoObjectKey || row.logoUrl)}
+            size="sm"
+          />
+          <div>
+            <p className="font-semibold text-slate-900 group-hover:text-brand-700">{row.name}</p>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {row.code} · {row.region}
+            </p>
+          </div>
+        </button>
+      ),
+    },
+    {
+      key: 'proprietor',
+      header: 'Proprietor',
+      render: (row) => (
         <div>
-          <p className="font-medium text-slate-900">{row.name}</p>
-          <p className="mt-0.5 text-xs text-slate-500">
-            {row.code} · {row.region}
-          </p>
+          <p className="text-sm text-slate-800">{row.proprietorName ?? '—'}</p>
+          <p className="mt-0.5 text-xs text-slate-500">{row.proprietorPhone ?? row.proprietorEmail ?? ''}</p>
         </div>
       ),
     },
     {
       key: 'contact',
-      header: 'Contact',
+      header: 'Admin contact',
       render: (row) => (
         <div>
           <p className="text-sm text-slate-700">{row.contactEmail ?? '—'}</p>
@@ -479,45 +777,50 @@ export function SuperAdminPortal({
     {
       key: 'actions',
       header: 'Actions',
-      render: (row) =>
-        canManageSchools ? (
-          <div className="flex items-center gap-2 whitespace-nowrap">
-            {row.status !== 'active' && (
-              <Button
-                variant="secondary"
-                size="sm"
-                loading={statusBusyId === row.id}
-                onClick={() => void handleSchoolStatusChange(row, 'active')}
-              >
-                Activate
-              </Button>
-            )}
-            {row.status === 'active' && (
+      render: (row) => (
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
+          <Button variant="secondary" size="sm" onClick={() => setSelectedSchoolId(row.id)}>
+            <Eye className="h-3.5 w-3.5" />
+            Profile
+          </Button>
+          {canManageSchools && (
+            <>
+              {row.status !== 'active' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={statusBusyId === row.id}
+                  onClick={() => setConfirmStatusSchool({ school: row, nextStatus: 'active' })}
+                >
+                  {row.status === 'suspended' ? 'Restore' : 'Activate'}
+                </Button>
+              )}
+              {row.status === 'active' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={statusBusyId === row.id}
+                  onClick={() => setConfirmStatusSchool({ school: row, nextStatus: 'suspended' })}
+                >
+                  Suspend
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="sm"
-                loading={statusBusyId === row.id}
-                onClick={() => void handleSchoolStatusChange(row, 'suspended')}
+                onClick={() => {
+                  setInviteSchool(row);
+                  setInviteErrors({});
+                  setInviteSubmitError(null);
+                  setInviteSuccess(null);
+                }}
               >
-                Suspend
+                Add leader
               </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setInviteSchool(row);
-                setInviteErrors({});
-                setInviteSubmitError(null);
-                setInviteSuccess(null);
-              }}
-            >
-              Add leader
-            </Button>
-          </div>
-        ) : (
-          <span className="text-xs text-slate-400">Read only</span>
-        ),
+            </>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -583,19 +886,48 @@ export function SuperAdminPortal({
       roleContextLabel="Platform Operator Console"
       navItems={NAV_ITEMS}
       activeNavId={activeNav}
-      onSelectNav={setActiveNav}
+      onSelectNav={(navId) => {
+        setSelectedSchoolId(null);
+        setActiveNav(navId);
+      }}
       onSwitchPortal={onSwitchPortal}
     >
+      {selectedSchoolId ? (
+        <SchoolProfileView
+          schoolId={selectedSchoolId}
+          onBack={() => setSelectedSchoolId(null)}
+          onSchoolChanged={() => {
+            void loadSchools();
+            void loadCommandCentre();
+          }}
+        />
+      ) : (
+        <>
       {activeNav === 'overview' && (
         <>
           <PageHeader
-            meta="Portal 01 · Phases 2–6 Complete SaaS Platform"
-            title="Platform Super Admin"
-            description="Central control workspace for manually onboarding schools, managing SaaS subscriptions and SMS credits, governing tenant access, reviewing RBAC permissions, and inspecting immutable audit logs."
+            meta="Portal 01 · Central Command Centre"
+            title="Platform Command Centre"
+            description="Platform-wide oversight of registered schools, enrolment counts, staff totals, subscriptions, and operational notifications."
             action={
-              <Button variant="secondary" size="sm" onClick={loadFoundationData}>
-                Refresh API status
-              </Button>
+              <div className="flex items-center gap-2">
+                {canManageSchools && (
+                  <Button size="sm" onClick={() => setOnboardOpen(true)}>
+                    <Plus className="h-4 w-4" />
+                    Register school
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    void loadFoundationData();
+                    if (canReadSchools) void loadCommandCentre();
+                  }}
+                >
+                  Refresh
+                </Button>
+              </div>
             }
           />
 
@@ -626,7 +958,7 @@ export function SuperAdminPortal({
                 <p className="mt-0.5 text-xs text-brand-800">
                   {bootstrapStatus?.bootstrapAvailable
                     ? 'Initialize the single Platform Super Admin account to begin onboarding schools.'
-                    : 'Sign in with a Platform Super Admin account to manage schools and inspect audit logs.'}
+                    : 'Sign in with a Platform Super Admin account to view live school metrics and notifications.'}
                 </p>
               </div>
               <Button
@@ -640,45 +972,223 @@ export function SuperAdminPortal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Foundation checklist</p>
-              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
-                {loading ? '—' : `${completedCount}/${checklist.length}`}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">Items implemented</p>
+          {canReadSchools ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs font-medium text-slate-500">Registered schools</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+                    {ccLoading ? '—' : (commandCentre?.totals.totalSchools ?? 0).toLocaleString()}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {commandCentre
+                      ? `${commandCentre.totals.activeSchools} active · ${commandCentre.totals.suspendedSchools} suspended`
+                      : 'All tenants'}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs font-medium text-slate-500">Enrolled students</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+                    {ccLoading ? '—' : (commandCentre?.totals.totalStudents ?? 0).toLocaleString()}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">Active students across all schools</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs font-medium text-slate-500">Teachers & staff</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-900">
+                    {ccLoading
+                      ? '—'
+                      : (commandCentre?.totals.totalTeachersAndStaff ?? 0).toLocaleString()}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">Active faculty & leadership</p>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-white p-5">
+                  <p className="text-xs font-medium text-slate-500">Subscription revenue</p>
+                  <p className="mt-2 font-mono text-2xl font-bold tabular-nums text-emerald-700">
+                    {ccLoading ? '—' : formatGhs(commandCentre?.totals.subscriptionRevenueGhs ?? 0)}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {commandCentre
+                      ? `Outstanding: ${formatGhs(commandCentre.totals.outstandingPaymentsGhs)}`
+                      : 'Active subscriptions'}
+                  </p>
+                </div>
+              </div>
+
+              {(commandCentre?.notifications.length ?? 0) > 0 && (
+                <Card
+                  title="Platform notifications"
+                  description={`${commandCentre?.totals.approachingDueCount ?? 0} approaching due · ${commandCentre?.totals.overdueCount ?? 0} overdue`}
+                >
+                  <div className="space-y-2.5">
+                    {commandCentre!.notifications.slice(0, 5).map((note) => (
+                      <div
+                        key={note.id}
+                        className={`flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border px-4 py-3 text-sm ${
+                          note.severity === 'danger'
+                            ? 'border-rose-200 bg-rose-50/70 text-rose-900'
+                            : note.severity === 'warning'
+                              ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+                              : 'border-sky-200 bg-sky-50/70 text-sky-900'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <Bell className="mt-0.5 h-4 w-4 shrink-0" />
+                          <div>
+                            <p className="font-semibold">{note.title}</p>
+                            <p className="text-xs opacity-90">{note.message}</p>
+                          </div>
+                        </div>
+                        {note.schoolId && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setSelectedSchoolId(note.schoolId!)}
+                          >
+                            View school
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+
+              <Card
+                title="School-by-school directory"
+                description="Click any school to open its profile, contacts, subscriptions, SMS usage, and audit activity."
+                padded={false}
+              >
+                <div className="flex flex-col gap-3 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="relative flex-1 max-w-sm">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <Input
+                      value={ccSearch}
+                      onChange={(e) => {
+                        setCcSearch(e.target.value);
+                        setCcPage(1);
+                      }}
+                      placeholder="Search school name, code, region, proprietor..."
+                      className="pl-9"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Select
+                      aria-label="Filter by school status"
+                      value={ccStatusFilter}
+                      onChange={(e) => {
+                        setCcStatusFilter(e.target.value as 'all' | SchoolStatus);
+                        setCcPage(1);
+                      }}
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="pending_activation">Pending activation</option>
+                      <option value="suspended">Suspended</option>
+                    </Select>
+                    <Select
+                      aria-label="Sort schools"
+                      value={ccSortBy}
+                      onChange={(e) =>
+                        setCcSortBy(e.target.value as 'newest' | 'name' | 'students' | 'due_date')
+                      }
+                    >
+                      <option value="newest">Newest first</option>
+                      <option value="name">Name (A–Z)</option>
+                      <option value="students">Most students</option>
+                      <option value="due_date">Soonest due date</option>
+                    </Select>
+                  </div>
+                </div>
+
+                <DataTable
+                  columns={commandCentreColumns}
+                  rows={paginatedCcSchools}
+                  rowKey={(row) => row.id}
+                  loading={ccLoading}
+                  error={ccError}
+                  onRetry={() => void loadCommandCentre()}
+                  emptyTitle="No matching schools found"
+                  emptyDescription="Register a new school or adjust your search and status filters."
+                  emptyAction={
+                    canManageSchools ? (
+                      <Button size="sm" onClick={() => setOnboardOpen(true)}>
+                        Register school
+                      </Button>
+                    ) : undefined
+                  }
+                  caption="Command centre school directory"
+                />
+
+                {filteredCcSchools.length > CC_PAGE_SIZE && (
+                  <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+                    <span>
+                      Page {Math.min(ccPage, ccTotalPages)} of {ccTotalPages} ({filteredCcSchools.length}{' '}
+                      schools)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={ccPage <= 1}
+                        onClick={() => setCcPage((p) => Math.max(1, p - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={ccPage >= ccTotalPages}
+                        onClick={() => setCcPage((p) => Math.min(ccTotalPages, p + 1))}
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </Card>
+            </>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <p className="text-xs font-medium text-slate-500">Foundation checklist</p>
+                <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
+                  {loading ? '—' : `${completedCount}/${checklist.length}`}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">Items implemented</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <p className="text-xs font-medium text-slate-500">Platform modules</p>
+                <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
+                  {loading ? '—' : modules.length}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">Modular monolith registry</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <p className="text-xs font-medium text-slate-500">RBAC roles</p>
+                <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
+                  {loading ? '—' : roles.length}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">Permission-backed scopes</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <p className="text-xs font-medium text-slate-500">Database readiness</p>
+                <p className="mt-2 text-lg font-semibold text-slate-900">
+                  {loading
+                    ? '—'
+                    : health?.databaseConnectionStatus === 'not_checked'
+                      ? 'Env set (unverified)'
+                      : 'Awaiting DATABASE_URL'}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {health ? `${health.orm.toUpperCase()} · ${health.database}` : 'Prisma · MySQL'}
+                </p>
+              </div>
             </div>
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Platform modules</p>
-              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
-                {loading ? '—' : modules.length}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">Modular monolith registry</p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">RBAC roles</p>
-              <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-slate-900">
-                {loading ? '—' : roles.length}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">Permission-backed scopes</p>
-            </div>
-            <div className="rounded-lg border border-slate-200 bg-white p-5">
-              <p className="text-xs font-medium text-slate-500">Database readiness</p>
-              <p className="mt-2 text-lg font-semibold text-slate-900">
-                {loading
-                  ? '—'
-                  : health?.databaseConnectionStatus === 'not_checked'
-                    ? 'Env set (unverified)'
-                    : 'Awaiting DATABASE_URL'}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {health ? `${health.orm.toUpperCase()} · ${health.database}` : 'Prisma · MySQL'}
-              </p>
-            </div>
-          </div>
+          )}
 
           <Card
-            title="Foundation & Phase 2 readiness checklist"
+            title="Platform readiness checklist"
             description="Loaded directly from GET /api/v1/architecture/phase1-status."
             padded={false}
           >
@@ -1178,15 +1688,18 @@ export function SuperAdminPortal({
       {activeNav === 'subscriptions' && <SubscriptionsView />}
 
       {activeNav === 'sms-usage' && <SmsBillingView />}
+        </>
+      )}
 
-      {/* Onboard School Modal */}
+      {/* Register School Modal — compulsory logo + separate proprietor contact */}
       <Modal
         open={onboardOpen}
-        title="Onboard a new school"
-        description="Creates a tenant record in MySQL with pending activation status until leadership is assigned."
-        onClose={() => setOnboardOpen(false)}
+        title="Register a new school"
+        description="School logo, official identity, and separate proprietor contact details are recorded cleanly."
+        size="lg"
+        onClose={() => !onboarding && setOnboardOpen(false)}
       >
-        <form onSubmit={handleOnboardSchool} className="space-y-4" noValidate>
+        <form onSubmit={handleOnboardSchool} className="space-y-5" noValidate>
           {onboardSubmitError && (
             <p
               role="alert"
@@ -1195,8 +1708,61 @@ export function SuperAdminPortal({
               {onboardSubmitError}
             </p>
           )}
+
+          {/* Compulsory School Logo Upload */}
+          <div
+            className={`flex flex-col items-center gap-4 rounded-xl border p-4 sm:flex-row ${
+              onboardErrors.logo
+                ? 'border-rose-300 bg-rose-50/50'
+                : 'border-slate-200 bg-slate-50/70'
+            }`}
+          >
+            <SchoolLogoBadge
+              schoolName={onboardName || 'School'}
+              previewUrl={onboardLogoDataUrl}
+              size="lg"
+            />
+            <div className="flex-1 space-y-1.5 text-center sm:text-left">
+              <p className="text-sm font-semibold text-slate-900">
+                School logo <span className="text-rose-600">*</span>
+              </p>
+              <input
+                ref={logoInputRef}
+                type="file"
+                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                onChange={handleOnboardLogoChange}
+                className="hidden"
+              />
+              <div className="flex flex-wrap justify-center gap-2 sm:justify-start">
+                <Button
+                  id="ob-logo-trigger"
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => logoInputRef.current?.click()}
+                >
+                  <Upload className="h-4 w-4" />
+                  {onboardLogoDataUrl ? 'Change logo' : 'Upload logo'}
+                </Button>
+                {onboardLogoName && (
+                  <span className="self-center text-xs text-slate-600 truncate max-w-[180px]">
+                    {onboardLogoName}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500">
+                Required · JPG, JPEG, PNG, or WebP · Max 2 MB.
+              </p>
+              {onboardErrors.logo && (
+                <p role="alert" className="text-xs font-medium text-rose-600">
+                  {onboardErrors.logo}
+                </p>
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <FormField id="ob-name" label="School name" required error={onboardErrors.name}>
+            <FormField id="ob-name" label="Official school name" required error={onboardErrors.name}>
               <Input
                 id="ob-name"
                 value={onboardName}
@@ -1204,7 +1770,7 @@ export function SuperAdminPortal({
                 hasError={Boolean(onboardErrors.name)}
               />
             </FormField>
-            <FormField id="ob-code" label="School code" required error={onboardErrors.code}>
+            <FormField id="ob-code" label="Unique school code" required error={onboardErrors.code}>
               <Input
                 id="ob-code"
                 value={onboardCode}
@@ -1242,14 +1808,14 @@ export function SuperAdminPortal({
                 hasError={Boolean(onboardErrors.contactEmail)}
               />
             </FormField>
-            <FormField id="ob-phone" label="Phone" error={onboardErrors.phone}>
+            <FormField id="ob-phone" label="School phone number" error={onboardErrors.phone}>
               <Input
                 id="ob-phone"
                 value={onboardPhone}
                 onChange={(e) => setOnboardPhone(e.target.value)}
               />
             </FormField>
-            <FormField id="ob-address" label="Address" error={onboardErrors.address}>
+            <FormField id="ob-address" label="School address" error={onboardErrors.address}>
               <Input
                 id="ob-address"
                 value={onboardAddress}
@@ -1257,12 +1823,67 @@ export function SuperAdminPortal({
               />
             </FormField>
           </div>
+
+          {/* Separate Proprietor Section */}
+          <div className="border-t border-slate-200 pt-4">
+            <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Proprietor contact details (separate from school administration)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <FormField
+                id="ob-prop-name"
+                label="Proprietor full name"
+                required
+                error={onboardErrors.proprietorName}
+              >
+                <Input
+                  id="ob-prop-name"
+                  value={onboardPropName}
+                  onChange={(e) => setOnboardPropName(e.target.value)}
+                  hasError={Boolean(onboardErrors.proprietorName)}
+                />
+              </FormField>
+              <FormField
+                id="ob-prop-phone"
+                label="Proprietor phone"
+                required
+                error={onboardErrors.proprietorPhone}
+              >
+                <Input
+                  id="ob-prop-phone"
+                  value={onboardPropPhone}
+                  onChange={(e) => setOnboardPropPhone(e.target.value)}
+                  hasError={Boolean(onboardErrors.proprietorPhone)}
+                />
+              </FormField>
+              <FormField
+                id="ob-prop-email"
+                label="Proprietor email"
+                required
+                error={onboardErrors.proprietorEmail}
+              >
+                <Input
+                  id="ob-prop-email"
+                  type="email"
+                  value={onboardPropEmail}
+                  onChange={(e) => setOnboardPropEmail(e.target.value)}
+                  hasError={Boolean(onboardErrors.proprietorEmail)}
+                />
+              </FormField>
+            </div>
+          </div>
+
           <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
-            <Button type="button" variant="ghost" onClick={() => setOnboardOpen(false)}>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={onboarding}
+              onClick={() => setOnboardOpen(false)}
+            >
               Cancel
             </Button>
             <Button type="submit" loading={onboarding}>
-              Create school
+              Register school
             </Button>
           </div>
         </form>
@@ -1347,6 +1968,27 @@ export function SuperAdminPortal({
           </div>
         </form>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmStatusSchool)}
+        onClose={() => setConfirmStatusSchool(null)}
+        onConfirm={() => void handleConfirmSchoolStatus()}
+        title={
+          confirmStatusSchool?.nextStatus === 'suspended'
+            ? `Suspend ${confirmStatusSchool.school.name}?`
+            : `Restore access for ${confirmStatusSchool?.school.name ?? 'school'}?`
+        }
+        description={
+          confirmStatusSchool?.nextStatus === 'suspended'
+            ? 'Suspending this school prevents users under this tenant from accessing EDUVO until restored. Data remains preserved.'
+            : 'This will mark the school as Active and restore portal access for authorized users.'
+        }
+        confirmLabel={
+          confirmStatusSchool?.nextStatus === 'suspended' ? 'Suspend school' : 'Activate / Restore'
+        }
+        variant={confirmStatusSchool?.nextStatus === 'suspended' ? 'danger' : 'primary'}
+        loading={Boolean(statusBusyId)}
+      />
     </PortalShell>
   );
 }

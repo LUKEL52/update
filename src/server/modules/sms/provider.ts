@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { NoticeAudience, SmsDispatchStatus } from '../../../shared/phase6Types.ts';
 import type { ServerEnvConfig } from '../../config/env.ts';
+import { ArkeselSmsProviderAdapter } from './arkesel.ts';
 
 /**
  * Structured provider error categories for safe logging, user feedback,
@@ -21,6 +22,12 @@ export interface SmsDispatchRequest {
   schoolId: string;
   audience: NoticeAudience;
   recipientCount: number;
+  /** Optional validated Ghanaian recipient phone numbers (`233XXXXXXXXX`). */
+  recipients?: string[];
+  /** Optional per-recipient template variables for Arkesel template endpoint. */
+  templateRecipients?: Array<Record<string, string>>;
+  /** When true, asks provider (if supported) to simulate without carrier billing. */
+  sandbox?: boolean;
   segments: number;
   message: string;
   senderId: string | null;
@@ -296,17 +303,36 @@ export function classifySmsDispatchError(
 /**
  * Resolves the active SMS provider adapter strictly on the server.
  *
- * No specific carrier API endpoint is hardcoded here because none has been
- * specified or verified for this deployment. Register verified adapters here
- * once provider API documentation and credentials are confirmed.
+ * Uses existing SMS environment variables:
+ * - SMS_PROVIDER (`arkesel` activates ArkeselSmsProviderAdapter)
+ * - SMS_API_KEY (server-side only; never exposed to clients)
+ * - SMS_SENDER_ID (defaults to EDUVO when unset; sender ID approval tracked honestly)
+ * - SMS_WEBHOOK_SECRET (enables HMAC-SHA256 delivery status webhook verification)
+ * - SMS_TIMEOUT_MS
  */
 export function resolveSmsProviderAdapter(
   env: ServerEnvConfig,
   customAdapters: Record<string, SmsProviderAdapter> = {},
 ): SmsProviderAdapter {
   const providerKey = env.smsProvider?.trim().toLowerCase() ?? null;
-  if (providerKey && env.smsConfigured && Object.hasOwn(customAdapters, providerKey)) {
+  if (providerKey && Object.hasOwn(customAdapters, providerKey) && env.smsConfigured) {
     return customAdapters[providerKey];
   }
+
+  if (providerKey === 'arkesel') {
+    const apiKey = process.env.SMS_API_KEY?.trim() ?? '';
+    if (apiKey.length > 0) {
+      return new ArkeselSmsProviderAdapter({
+        apiKey,
+        senderId: env.smsSenderId,
+        webhookSecret: env.smsWebhookSecret,
+        appUrl: env.appUrl,
+        // EDUVO sender ID is awaiting approval with Arkesel.
+        senderIdApproved: false,
+      });
+    }
+    return new UnconfiguredSmsProviderAdapter('arkesel');
+  }
+
   return new UnconfiguredSmsProviderAdapter(providerKey);
 }

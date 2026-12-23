@@ -5,7 +5,7 @@ import {
   SchoolStatus as PrismaSchoolStatus,
 } from '@prisma/client';
 import type { RoleKey, SchoolMembershipDto, SchoolStatus, UserIdentityDto } from '../../../shared/types.ts';
-import { getPrismaClient } from '../../db/prisma.ts';
+import { assertDatabaseReachable, getPrismaClient } from '../../db/prisma.ts';
 
 export const PLATFORM_TENANT_KEY = '__PLATFORM__';
 
@@ -55,6 +55,7 @@ export interface AuthRepository {
   }): Promise<{ user: UserIdentityDto; membership: SchoolMembershipDto }>;
   findUserByEmail(email: string): Promise<StoredUserRecord | null>;
   findUserById(userId: string): Promise<UserIdentityDto | null>;
+  updateUserAvatar(userId: string, avatarObjectKey: string | null): Promise<UserIdentityDto>;
   listMembershipsForUser(userId: string): Promise<SchoolMembershipDto[]>;
   createSession(input: {
     userId: string;
@@ -69,8 +70,17 @@ export interface AuthRepository {
   revokeSessionByTokenHash(tokenHash: string): Promise<void>;
 }
 
+function buildUserAvatarUrl(userId: string, avatarObjectKey: string | null): string | null {
+  return avatarObjectKey ? `/api/v1/media/users/${userId}/avatar` : null;
+}
+
+function buildSchoolLogoUrl(schoolId: string | null, logoObjectKey: string | null | undefined): string | null {
+  return schoolId && logoObjectKey ? `/api/v1/media/schools/${schoolId}/logo` : null;
+}
+
 export class PrismaAuthRepository implements AuthRepository {
   async countPlatformSuperAdmins(): Promise<number> {
+    await assertDatabaseReachable();
     const prisma = getPrismaClient();
     return prisma.roleAssignment.count({
       where: {
@@ -88,6 +98,7 @@ export class PrismaAuthRepository implements AuthRepository {
     email: string;
     passwordHash: string;
   }): Promise<{ user: UserIdentityDto; membership: SchoolMembershipDto }> {
+    await assertDatabaseReachable();
     const prisma = getPrismaClient();
     return prisma.$transaction(async (tx) => {
       const existingAdmins = await tx.roleAssignment.count({
@@ -135,6 +146,8 @@ export class PrismaAuthRepository implements AuthRepository {
           id: user.id,
           email: user.email,
           fullName: user.fullName,
+          avatarObjectKey: user.avatarObjectKey,
+          avatarUrl: buildUserAvatarUrl(user.id, user.avatarObjectKey),
           isPlatformActive: user.isPlatformActive,
           createdAt: user.createdAt.toISOString(),
           updatedAt: user.updatedAt.toISOString(),
@@ -145,6 +158,8 @@ export class PrismaAuthRepository implements AuthRepository {
           schoolId: membership.schoolId,
           schoolName: null,
           schoolCode: null,
+          schoolLogoObjectKey: null,
+          schoolLogoUrl: null,
           scope: mapPrismaMembershipScope(membership.scope),
           roleKeys: membership.roleAssignments.map((ra) => mapPrismaRoleToDomain(ra.roleKey)),
           status: mapPrismaMembershipStatus(membership.status),
@@ -156,6 +171,7 @@ export class PrismaAuthRepository implements AuthRepository {
   }
 
   async findUserByEmail(email: string): Promise<StoredUserRecord | null> {
+    await assertDatabaseReachable();
     const prisma = getPrismaClient();
     const user = await prisma.user.findUnique({ where: { email } });
     if (!user) return null;
@@ -163,6 +179,8 @@ export class PrismaAuthRepository implements AuthRepository {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
+      avatarObjectKey: user.avatarObjectKey,
+      avatarUrl: buildUserAvatarUrl(user.id, user.avatarObjectKey),
       passwordHash: user.passwordHash,
       isPlatformActive: user.isPlatformActive,
       createdAt: user.createdAt.toISOString(),
@@ -178,6 +196,26 @@ export class PrismaAuthRepository implements AuthRepository {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
+      avatarObjectKey: user.avatarObjectKey,
+      avatarUrl: buildUserAvatarUrl(user.id, user.avatarObjectKey),
+      isPlatformActive: user.isPlatformActive,
+      createdAt: user.createdAt.toISOString(),
+      updatedAt: user.updatedAt.toISOString(),
+    };
+  }
+
+  async updateUserAvatar(userId: string, avatarObjectKey: string | null): Promise<UserIdentityDto> {
+    const prisma = getPrismaClient();
+    const user = await prisma.user.update({
+      where: { id: userId },
+      data: { avatarObjectKey },
+    });
+    return {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      avatarObjectKey: user.avatarObjectKey,
+      avatarUrl: buildUserAvatarUrl(user.id, user.avatarObjectKey),
       isPlatformActive: user.isPlatformActive,
       createdAt: user.createdAt.toISOString(),
       updatedAt: user.updatedAt.toISOString(),
@@ -191,7 +229,7 @@ export class PrismaAuthRepository implements AuthRepository {
       include: {
         roleAssignments: true,
         school: {
-          select: { name: true, code: true },
+          select: { name: true, code: true, logoObjectKey: true },
         },
       },
       orderBy: { createdAt: 'asc' },
@@ -203,6 +241,8 @@ export class PrismaAuthRepository implements AuthRepository {
       schoolId: row.schoolId,
       schoolName: row.school?.name ?? null,
       schoolCode: row.school?.code ?? null,
+      schoolLogoObjectKey: row.school?.logoObjectKey ?? null,
+      schoolLogoUrl: buildSchoolLogoUrl(row.schoolId, row.school?.logoObjectKey),
       scope: mapPrismaMembershipScope(row.scope),
       roleKeys: row.roleAssignments.map((ra) => mapPrismaRoleToDomain(ra.roleKey)),
       status: mapPrismaMembershipStatus(row.status),

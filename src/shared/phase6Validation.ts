@@ -3,6 +3,8 @@ import type {
   NoticeAudience,
   NoticeCategory,
   NoticeStatus,
+  SmsDispatchStatus,
+  SmsTemplateDto,
 } from './phase6Types.ts';
 import { isValidUuid, sanitizePlainText, type ValidationResult } from './validation.ts';
 
@@ -32,6 +34,146 @@ export const AWARD_CATEGORY_LABELS: Record<AwardCategory, string> = {
   graduation: 'Graduation',
   special_honour: 'Special Honour',
 };
+
+/**
+ * Valid Ghanaian mobile/network prefixes under Ghana NCA numbering allocations.
+ */
+const GHANA_MOBILE_PREFIXES = new Set([
+  '20', // Telecel (Vodafone)
+  '23', // Glo
+  '24', // MTN
+  '25', // MTN
+  '26', // AT (AirtelTigo)
+  '27', // AT (AirtelTigo)
+  '28', // Expresso
+  '50', // Telecel (Vodafone)
+  '53', // MTN
+  '54', // MTN
+  '55', // MTN
+  '56', // AT (AirtelTigo)
+  '57', // AT (AirtelTigo)
+  '59', // MTN
+]);
+
+/**
+ * Normalizes a Ghanaian phone number into Arkesel API v2 format (`233XXXXXXXXX`).
+ * Accepts `0241234567`, `+233241234567`, `233241234567`, with optional spaces/dashes/parens.
+ * Returns null if the number is not a valid Ghanaian mobile number.
+ */
+export function normalizeGhanaPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replace(/[\s\-().]/g, '');
+  if (!cleaned) return null;
+
+  let localNine: string | null = null;
+  if (/^\+233\d{9}$/.test(cleaned)) {
+    localNine = cleaned.slice(4);
+  } else if (/^233\d{9}$/.test(cleaned)) {
+    localNine = cleaned.slice(3);
+  } else if (/^0\d{9}$/.test(cleaned)) {
+    localNine = cleaned.slice(1);
+  } else {
+    return null;
+  }
+
+  const prefix = localNine.slice(0, 2);
+  if (!GHANA_MOBILE_PREFIXES.has(prefix)) {
+    return null;
+  }
+  return `233${localNine}`;
+}
+
+export function validateGhanaPhoneList(rawInput: string | string[]): {
+  valid: string[];
+  invalid: string[];
+} {
+  const tokens = Array.isArray(rawInput)
+    ? rawInput.map((item) => String(item ?? '').trim()).filter(Boolean)
+    : rawInput
+        .split(/[\n,;]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  const invalid: string[] = [];
+
+  for (const token of tokens) {
+    const normalized = normalizeGhanaPhone(token);
+    if (!normalized) {
+      invalid.push(token.slice(0, 32));
+    } else if (!seen.has(normalized)) {
+      seen.add(normalized);
+      valid.push(normalized);
+    }
+  }
+
+  return { valid, invalid };
+}
+
+/**
+ * Reusable EDUVO SMS templates using Arkesel `%placeholder%` template syntax.
+ */
+export const SMS_TEMPLATES: readonly SmsTemplateDto[] = [
+  {
+    key: 'fee_reminder',
+    name: 'Fee Payment Reminder',
+    category: 'fee_reminder',
+    description: 'Remind parents/guardians of an outstanding term fee balance.',
+    placeholders: ['school_name', 'student_name', 'amount_ghs', 'term'],
+    body: '%school_name%: Reminder that %term% fees of GHS %amount_ghs% remain due for %student_name%. Thank you.',
+  },
+  {
+    key: 'exam_notice',
+    name: 'Examination Schedule Notice',
+    category: 'exam_notice',
+    description: 'Notify parents and students when term examinations begin.',
+    placeholders: ['school_name', 'term', 'date'],
+    body: '%school_name%: %term% examinations begin on %date%. Please ensure students are well prepared and punctual.',
+  },
+  {
+    key: 'report_card_ready',
+    name: 'Terminal Report Published',
+    category: 'announcement',
+    description: 'Inform guardians that terminal report cards are published.',
+    placeholders: ['school_name', 'student_name', 'term'],
+    body: '%school_name%: The %term% terminal report card for %student_name% is now ready in the EDUVO Parent Portal.',
+  },
+  {
+    key: 'pta_meeting',
+    name: 'PTA Meeting Invitation',
+    category: 'announcement',
+    description: 'Invite parents and guardians to an upcoming PTA meeting.',
+    placeholders: ['school_name', 'date', 'time', 'venue'],
+    body: '%school_name%: You are invited to our PTA meeting on %date% at %time% (%venue%). Your presence is valued.',
+  },
+  {
+    key: 'school_announcement',
+    name: 'General Announcement',
+    category: 'general',
+    description: 'Short general notice prefixed with the school name.',
+    placeholders: ['school_name', 'message'],
+    body: '%school_name%: %message%',
+  },
+];
+
+export function findSmsTemplate(key: string | null | undefined): SmsTemplateDto | null {
+  if (!key) return null;
+  return SMS_TEMPLATES.find((t) => t.key === key) ?? null;
+}
+
+export function renderSmsTemplate(
+  templateBody: string,
+  variables: Record<string, unknown> = {},
+): string {
+  const rendered = templateBody.replace(/%([a-zA-Z0-9_]+)%/g, (_match, key: string) => {
+    const raw = variables[key];
+    if (typeof raw === 'string') return sanitizePlainText(raw, 160);
+    if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+    return `%${key}%`;
+  });
+  return sanitizePlainText(rendered, 480);
+}
 
 export function isValidNoticeStatus(v: unknown): v is NoticeStatus {
   return typeof v === 'string' && (NOTICE_STATUSES as readonly string[]).includes(v);
@@ -168,7 +310,7 @@ export function validateSmsTopUp(input: {
   };
 }
 
-export const SMS_DISPATCH_STATUSES: readonly import('./phase6Types.ts').SmsDispatchStatus[] = [
+export const SMS_DISPATCH_STATUSES: readonly SmsDispatchStatus[] = [
   'queued',
   'queued_no_gateway',
   'accepted_by_provider',
@@ -178,10 +320,7 @@ export const SMS_DISPATCH_STATUSES: readonly import('./phase6Types.ts').SmsDispa
   'unknown_pending',
 ];
 
-export const SMS_DISPATCH_STATUS_LABELS: Record<
-  import('./phase6Types.ts').SmsDispatchStatus,
-  string
-> = {
+export const SMS_DISPATCH_STATUS_LABELS: Record<SmsDispatchStatus, string> = {
   queued: 'Queued',
   queued_no_gateway: 'Queued (no gateway)',
   accepted_by_provider: 'Accepted by provider',
@@ -191,9 +330,7 @@ export const SMS_DISPATCH_STATUS_LABELS: Record<
   unknown_pending: 'Pending verification',
 };
 
-export function isValidSmsDispatchStatus(
-  v: unknown,
-): v is import('./phase6Types.ts').SmsDispatchStatus {
+export function isValidSmsDispatchStatus(v: unknown): v is SmsDispatchStatus {
   return typeof v === 'string' && (SMS_DISPATCH_STATUSES as readonly string[]).includes(v);
 }
 
@@ -206,33 +343,95 @@ export function isValidIdempotencyKey(v: unknown): v is string {
 export function validateSmsDispatch(input: {
   audience?: unknown;
   recipientCount?: unknown;
+  recipients?: unknown;
   message?: unknown;
+  templateKey?: unknown;
+  templateVariables?: unknown;
+  sandbox?: unknown;
   idempotencyKey?: unknown;
 }): ValidationResult<{
   audience: NoticeAudience;
   recipientCount: number;
+  recipients?: string[];
   message: string;
   segments: number;
+  templateKey?: string;
+  sandbox?: boolean;
   idempotencyKey?: string;
 }> {
   const errors: Record<string, string> = {};
   const audience = isValidNoticeAudience(input.audience) ? input.audience : 'parents';
-  const recipientCount = Number(input.recipientCount);
-  if (!Number.isInteger(recipientCount) || recipientCount <= 0 || recipientCount > 50000) {
-    errors.recipientCount = 'Enter a valid recipient count between 1 and 50,000.';
+
+  let recipients: string[] | undefined;
+  if (input.recipients !== undefined && input.recipients !== null) {
+    const hasContent = Array.isArray(input.recipients)
+      ? input.recipients.length > 0
+      : typeof input.recipients === 'string' && input.recipients.trim().length > 0;
+    if (hasContent) {
+      const checked = validateGhanaPhoneList(
+        Array.isArray(input.recipients)
+          ? input.recipients.map((v) => String(v))
+          : String(input.recipients),
+      );
+      if (checked.invalid.length > 0) {
+        const preview = checked.invalid.slice(0, 3).join(', ');
+        errors.recipients = `Invalid Ghanaian phone number(s): ${preview}${checked.invalid.length > 3 ? '…' : ''}. Use formats like 0241234567 or +233241234567.`;
+      } else if (checked.valid.length === 0) {
+        errors.recipients = 'Provide at least one valid Ghanaian phone number.';
+      } else if (checked.valid.length > 10000) {
+        errors.recipients = 'Arkesel supports up to 10,000 recipients per single batch.';
+      } else {
+        recipients = checked.valid;
+      }
+    }
   }
-  const message = sanitizePlainText(input.message, 480);
+
+  const recipientCount = recipients ? recipients.length : Number(input.recipientCount);
+  if (!Number.isInteger(recipientCount) || recipientCount <= 0 || recipientCount > 50000) {
+    if (!errors.recipients) {
+      errors.recipientCount = 'Enter a valid recipient count between 1 and 50,000.';
+    }
+  }
+
+  let templateKey: string | undefined;
+  let messageSource = input.message;
+  if (typeof input.templateKey === 'string' && input.templateKey.trim().length > 0) {
+    const tpl = findSmsTemplate(input.templateKey.trim());
+    if (!tpl) {
+      errors.templateKey = 'Unknown SMS message template.';
+    } else {
+      templateKey = tpl.key;
+      const vars =
+        input.templateVariables &&
+        typeof input.templateVariables === 'object' &&
+        !Array.isArray(input.templateVariables)
+          ? (input.templateVariables as Record<string, unknown>)
+          : {};
+      if (!messageSource || String(messageSource).trim().length === 0) {
+        messageSource = renderSmsTemplate(tpl.body, vars);
+      }
+    }
+  }
+
+  const message = sanitizePlainText(messageSource, 480);
   if (message.length < 5) {
     errors.message = 'Enter an SMS message (at least 5 characters).';
   }
+
   let idempotencyKey: string | undefined;
-  if (input.idempotencyKey !== undefined && input.idempotencyKey !== null && input.idempotencyKey !== '') {
+  if (
+    input.idempotencyKey !== undefined &&
+    input.idempotencyKey !== null &&
+    input.idempotencyKey !== ''
+  ) {
     if (!isValidIdempotencyKey(input.idempotencyKey)) {
-      errors.idempotencyKey = 'Idempotency key must be 8–128 alphanumeric, dot, dash, colon, or underscore characters.';
+      errors.idempotencyKey =
+        'Idempotency key must be 8–128 alphanumeric, dot, dash, colon, or underscore characters.';
     } else {
       idempotencyKey = (input.idempotencyKey as string).trim();
     }
   }
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return {
     ok: true,
@@ -240,8 +439,11 @@ export function validateSmsDispatch(input: {
     value: {
       audience,
       recipientCount,
+      ...(recipients ? { recipients } : {}),
       message,
       segments: calculateSmsSegments(message),
+      ...(templateKey ? { templateKey } : {}),
+      ...(input.sandbox === true ? { sandbox: true } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     },
   };

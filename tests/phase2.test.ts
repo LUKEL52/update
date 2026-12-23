@@ -22,6 +22,10 @@ import type {
   StoredUserRecord,
 } from '../src/server/modules/auth/repository.ts';
 import type { SchoolRepository } from '../src/server/modules/schools/repository.ts';
+import { InMemoryPhotoStorageAdapter } from '../src/server/modules/storage/localAdapter.ts';
+
+const TEST_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 interface InMemoryStore {
   users: Map<string, StoredUserRecord>;
@@ -141,6 +145,14 @@ function createInMemoryRepos() {
       const user = store.users.get(userId);
       return user ? toUserDto(user) : null;
     },
+    async updateUserAvatar(userId, avatarObjectKey) {
+      const user = store.users.get(userId);
+      if (!user) throw new Error('USER_NOT_FOUND');
+      user.avatarObjectKey = avatarObjectKey;
+      user.avatarUrl = avatarObjectKey ? `/api/v1/media/users/${userId}/avatar` : null;
+      user.updatedAt = new Date().toISOString();
+      return toUserDto(user);
+    },
     async listMembershipsForUser(userId) {
       const results: SchoolMembershipDto[] = [];
       for (const m of store.memberships.values()) {
@@ -196,14 +208,20 @@ function createInMemoryRepos() {
     },
     async createSchool(input) {
       const now = new Date().toISOString();
+      const id = crypto.randomUUID();
       const school: SchoolRecordDto = {
-        id: crypto.randomUUID(),
+        id,
         code: input.code,
         name: input.name,
         region: input.region,
+        logoObjectKey: input.logoObjectKey ?? null,
+        logoUrl: input.logoObjectKey ? `/api/v1/media/schools/${id}/logo` : null,
         contactEmail: input.contactEmail,
         phone: input.phone ?? null,
         address: input.address ?? null,
+        proprietorName: input.proprietorName ?? null,
+        proprietorPhone: input.proprietorPhone ?? null,
+        proprietorEmail: input.proprietorEmail ?? null,
         status: 'pending_activation',
         createdAt: now,
         updatedAt: now,
@@ -215,6 +233,37 @@ function createInMemoryRepos() {
       const existing = store.schools.get(schoolId);
       if (!existing) throw new Error('NOT_FOUND');
       const updated = { ...existing, status, updatedAt: new Date().toISOString() };
+      store.schools.set(schoolId, updated);
+      return updated;
+    },
+    async updateSchoolDetails(schoolId, input) {
+      const existing = store.schools.get(schoolId);
+      if (!existing) throw new Error('NOT_FOUND');
+      const updated: SchoolRecordDto = {
+        ...existing,
+        name: input.name,
+        code: input.code ?? existing.code,
+        region: input.region,
+        contactEmail: input.contactEmail,
+        phone: input.phone ?? null,
+        address: input.address ?? null,
+        proprietorName: input.proprietorName ?? null,
+        proprietorPhone: input.proprietorPhone ?? null,
+        proprietorEmail: input.proprietorEmail ?? null,
+        updatedAt: new Date().toISOString(),
+      };
+      store.schools.set(schoolId, updated);
+      return updated;
+    },
+    async updateSchoolLogo(schoolId, logoObjectKey) {
+      const existing = store.schools.get(schoolId);
+      if (!existing) throw new Error('NOT_FOUND');
+      const updated: SchoolRecordDto = {
+        ...existing,
+        logoObjectKey,
+        logoUrl: logoObjectKey ? `/api/v1/media/schools/${schoolId}/logo` : null,
+        updatedAt: new Date().toISOString(),
+      };
       store.schools.set(schoolId, updated);
       return updated;
     },
@@ -232,6 +281,69 @@ function createInMemoryRepos() {
       };
       store.schools.set(schoolId, updated);
       return updated;
+    },
+    async getCommandCentreSummary() {
+      const all = Array.from(store.schools.values());
+      return {
+        totals: {
+          totalSchools: all.length,
+          activeSchools: all.filter((s) => s.status === 'active').length,
+          pendingSchools: all.filter((s) => s.status === 'pending_activation').length,
+          suspendedSchools: all.filter((s) => s.status === 'suspended').length,
+          totalStudents: 0,
+          totalTeachersAndStaff: 0,
+          subscriptionRevenueGhs: 0,
+          outstandingPaymentsGhs: 0,
+          approachingDueCount: 0,
+          overdueCount: 0,
+        },
+        schools: all.map((s) => ({
+          id: s.id,
+          code: s.code,
+          name: s.name,
+          region: s.region,
+          logoObjectKey: s.logoObjectKey ?? null,
+          logoUrl: s.logoUrl ?? null,
+          proprietorName: s.proprietorName ?? null,
+          proprietorPhone: s.proprietorPhone ?? null,
+          proprietorEmail: s.proprietorEmail ?? null,
+          contactEmail: s.contactEmail,
+          phone: s.phone,
+          enrolledStudents: 0,
+          teachersAndStaff: 0,
+          subscriptionStatus: 'none' as const,
+          subscriptionPlanName: null,
+          subscriptionDueDate: null,
+          subscriptionAmountGhs: 0,
+          schoolStatus: s.status,
+          createdAt: s.createdAt,
+        })),
+        notifications: [],
+      };
+    },
+    async getSchoolProfile(schoolId) {
+      const school = store.schools.get(schoolId);
+      if (!school) return null;
+      return {
+        school,
+        stats: {
+          enrolledStudents: 0,
+          teachersCount: 0,
+          staffCount: 0,
+          totalMembers: 0,
+        },
+        currentSubscription: null,
+        subscriptionHistory: [],
+        sms: {
+          creditBalance: 0,
+          senderId: null,
+          unitCostGhs: 0,
+          totalTopUpsGhs: 0,
+          totalDispatches: 0,
+          recentDispatchCount: 0,
+        },
+        recentAuditLogs: store.audits.filter((a) => a.schoolId === schoolId).slice(0, 20),
+      };
     },
     async listSchoolMemberships(schoolId) {
       const rows: SchoolMembershipWithUserDto[] = [];
@@ -360,6 +472,7 @@ describe('Phase 2 Auth, Tenancy, RBAC & Audit HTTP flow', () => {
         authRepo: repos.authRepo,
         schoolRepo: repos.schoolRepo,
         auditRepo: repos.auditRepo,
+        storage: new InMemoryPhotoStorageAdapter(),
       },
     );
 
@@ -428,6 +541,7 @@ describe('Phase 2 Auth, Tenancy, RBAC & Audit HTTP flow', () => {
         code: 'AHB-01',
         region: 'Greater Accra',
         contactEmail: 'admin@ahb.example.edu.gh',
+        logoDataUrl: TEST_PNG_DATA_URL,
       }),
     });
     assert.equal(createA.status, 201);
@@ -446,6 +560,7 @@ describe('Phase 2 Auth, Tenancy, RBAC & Audit HTTP flow', () => {
         code: 'AHB-01',
         region: 'Ashanti',
         contactEmail: 'dup@example.edu.gh',
+        logoDataUrl: TEST_PNG_DATA_URL,
       }),
     });
     assert.equal(dup.status, 409);
@@ -461,6 +576,7 @@ describe('Phase 2 Auth, Tenancy, RBAC & Audit HTTP flow', () => {
         code: 'KSA-02',
         region: 'Ashanti',
         contactEmail: 'admin@ksa.example.edu.gh',
+        logoDataUrl: TEST_PNG_DATA_URL,
       }),
     });
     assert.equal(createB.status, 201);

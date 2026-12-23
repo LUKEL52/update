@@ -12,11 +12,14 @@ import {
   Input,
   Modal,
   PageHeader,
+  SchoolLogoBadge,
   Select,
+  UserAvatar,
   type DataTableColumn,
 } from '../components/ui/index.ts';
 import { GHANA_REGIONS } from '../config/appConfig.ts';
 import { useAuth } from '../context/AuthContext.tsx';
+import { useToast } from '../context/ToastContext.tsx';
 import { apiClient, ApiClientError } from '../services/apiClient.ts';
 import type {
   AuditLogDto,
@@ -66,6 +69,7 @@ export function SchoolAdminPortal({
   onSwitchPortal: (target: PortalId | 'selector') => void;
 }) {
   const { token, session, bootstrapStatus, openAuthModal, hasPermission } = useAuth();
+  const toast = useToast();
   const [activeNav, setActiveNav] = useState('overview');
 
   // Settings state
@@ -217,15 +221,19 @@ export function SchoolAdminPortal({
     try {
       const updated = await apiClient.updateSchoolSettings(token, validated.value);
       setSchool(updated);
-      setSettingsMessage('School settings saved to MySQL.');
+      setSettingsMessage('School settings saved successfully.');
+      toast.success('School settings saved successfully.');
     } catch (err) {
       if (err instanceof ApiClientError) {
         if (err.fields) {
           setSettingsErrors(err.fields);
         }
         setSettingsFetchError(err.message);
+        toast.error(err.message);
       } else {
-        setSettingsFetchError('Unable to save school settings.');
+        const msg = 'Unable to save school settings.';
+        setSettingsFetchError(msg);
+        toast.error(msg);
       }
     } finally {
       setSettingsSaving(false);
@@ -258,14 +266,18 @@ export function SchoolAdminPortal({
       setMemberName('');
       setMemberEmail('');
       setMemberPassword('');
+      toast.success(`Added ${created.userFullName} to your school.`);
     } catch (err) {
       if (err instanceof ApiClientError) {
         if (err.fields) {
           setMemberErrors(err.fields);
         }
         setMemberSubmitError(err.message);
+        toast.error(err.message);
       } else {
-        setMemberSubmitError('Could not add member.');
+        const msg = 'Could not add member.';
+        setMemberSubmitError(msg);
+        toast.error(msg);
       }
     } finally {
       setAddingMember(false);
@@ -286,10 +298,12 @@ export function SchoolAdminPortal({
         nextStatus,
       );
       setMemberships((prev) => prev.map((row) => (row.id === updated.id ? updated : row)));
+      toast.success(`Updated ${membership.userFullName} status to ${nextStatus}.`);
     } catch (err) {
-      setMembershipsError(
-        err instanceof ApiClientError ? err.message : 'Could not update membership status.',
-      );
+      const msg =
+        err instanceof ApiClientError ? err.message : 'Could not update membership status.';
+      setMembershipsError(msg);
+      toast.error(msg);
     } finally {
       setStatusBusyId(null);
     }
@@ -300,9 +314,18 @@ export function SchoolAdminPortal({
       key: 'user',
       header: 'Member',
       render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">{row.userFullName}</p>
-          <p className="mt-0.5 text-xs text-slate-500">{row.userEmail}</p>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <UserAvatar
+            userId={row.userId}
+            fullName={row.userFullName}
+            avatarUrl={row.userAvatarUrl}
+            hasAvatar={Boolean(row.userAvatarObjectKey || row.userAvatarUrl)}
+            size="sm"
+          />
+          <div className="min-w-0">
+            <p className="font-medium text-slate-900 truncate">{row.userFullName}</p>
+            <p className="mt-0.5 text-xs text-slate-500 truncate">{row.userEmail}</p>
+          </div>
         </div>
       ),
     },
@@ -424,11 +447,34 @@ export function SchoolAdminPortal({
     >
       {activeNav === 'overview' && (
         <>
-          <PageHeader
-            meta="Portal 02 · Phases 2–6 Complete SaaS Platform"
-            title="School Administration"
-            description="Complete tenant-scoped workspace for school leadership and staff covering admissions, academics, exams, report cards, GHS fee ledgers, notices, SMS usage, and certificates."
-          />
+          <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-4 min-w-0">
+              {session?.activeMembership?.schoolId && (
+                <SchoolLogoBadge
+                  schoolId={session.activeMembership.schoolId}
+                  schoolName={session.activeMembership.schoolName}
+                  logoUrl={session.activeMembership.schoolLogoUrl}
+                  hasLogo={Boolean(
+                    session.activeMembership.schoolLogoObjectKey ||
+                      session.activeMembership.schoolLogoUrl,
+                  )}
+                  size="lg"
+                />
+              )}
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-brand-700">
+                  Portal 02 · School Administration
+                </p>
+                <h1 className="text-2xl font-bold tracking-tight text-slate-900 truncate">
+                  {session?.activeMembership?.schoolName ?? 'School Administration'}
+                </h1>
+                <p className="mt-0.5 text-sm text-slate-500">
+                  Tenant-scoped workspace for admissions, academics, exams, report cards, fees,
+                  notices, SMS credits, and certificates.
+                </p>
+              </div>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {[

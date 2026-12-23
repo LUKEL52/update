@@ -1,6 +1,7 @@
 import { Printer } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext.tsx';
 import type { ReportCardDto } from '../../shared/domainTypes.ts';
-import { Button, EduvoLogo } from '../ui/index.ts';
+import { Button, EduvoLogo, SchoolLogoBadge } from '../ui/index.ts';
 
 function formatTermLabel(term: string): string {
   if (term === 'term_1') return 'Term 1';
@@ -10,15 +11,32 @@ function formatTermLabel(term: string): string {
 }
 
 export function ReportCardView({ report }: { report: ReportCardDto }) {
+  const { session } = useAuth();
+  const schoolId = report.schoolId ?? session?.activeMembership?.schoolId ?? null;
+  const hasLogo = Boolean(
+    session?.activeMembership?.schoolId === schoolId &&
+      (session?.activeMembership?.schoolLogoObjectKey || session?.activeMembership?.schoolLogoUrl),
+  );
+
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-6 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 pb-5 border-b border-slate-200">
-        <div className="space-y-1.5">
-          <EduvoLogo size="sm" tone="light" />
-          <h3 className="text-xl font-semibold text-slate-900">{report.schoolName}</h3>
-          <p className="text-xs text-slate-500">
-            Terminal Academic Report · {report.academicYearLabel} · {formatTermLabel(report.termName)}
-          </p>
+        <div className="flex items-start gap-3.5">
+          <SchoolLogoBadge
+            schoolId={schoolId}
+            schoolName={report.schoolName}
+            hasLogo={hasLogo}
+            size="lg"
+          />
+          <div className="space-y-1">
+            <h3 className="text-xl font-semibold text-slate-900">{report.schoolName}</h3>
+            <p className="text-xs text-slate-500">
+              Terminal Academic Report · {report.academicYearLabel} · {formatTermLabel(report.termName)}
+            </p>
+            <div className="pt-0.5">
+              <EduvoLogo size="sm" tone="light" />
+            </div>
+          </div>
         </div>
         <Button
           variant="secondary"

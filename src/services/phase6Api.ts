@@ -1,11 +1,14 @@
 import type {
   AwardCategory,
   AwardDefinitionDto,
+  MonthlySmsBillingRecordDto,
   NoticeAudience,
   NoticeCategory,
   NoticeDto,
   NoticeStatus,
   SmsDispatchLogDto,
+  SmsGatewayStatusDto,
+  SmsTemplateDto,
   SmsTransactionDto,
   SmsWalletDto,
   StudentCertificateDto,
@@ -115,6 +118,22 @@ export const phase6Api = {
       )
     ).data;
   },
+  async getSmsTemplates(token: string) {
+    return (await apiRequest<{ data: SmsTemplateDto[] }>('/api/v1/sms/templates', { token })).data;
+  },
+  async getPlatformMonthlySmsBilling(token: string) {
+    return apiRequest<{ data: MonthlySmsBillingRecordDto[]; gatewayStatus: SmsGatewayStatusDto }>(
+      '/api/v1/sms/monthly-billing/platform',
+      { token },
+    );
+  },
+  async getMyMonthlySmsBilling(token: string) {
+    return (
+      await apiRequest<{ data: MonthlySmsBillingRecordDto[] }>('/api/v1/sms/monthly-billing', {
+        token,
+      })
+    ).data;
+  },
   async getMySmsWallet(token: string) {
     return (
       await apiRequest<{
@@ -122,9 +141,12 @@ export const phase6Api = {
           wallet: SmsWalletDto;
           transactions: SmsTransactionDto[];
           logs: SmsDispatchLogDto[];
+          monthlyBilling?: MonthlySmsBillingRecordDto[];
+          templates?: SmsTemplateDto[];
           gatewayConfigured: boolean;
           gatewayProvider: string | null;
           webhooksSupported?: boolean;
+          gatewayStatus?: SmsGatewayStatusDto;
         };
       }>('/api/v1/sms/my-wallet', { token })
     ).data;
@@ -134,7 +156,10 @@ export const phase6Api = {
     payload: {
       audience: NoticeAudience;
       recipientCount: number;
+      recipients?: string[];
       message: string;
+      templateKey?: string;
+      sandbox?: boolean;
       idempotencyKey?: string;
     },
   ) {

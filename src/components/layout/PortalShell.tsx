@@ -1,9 +1,15 @@
 import { useState, type ReactNode } from 'react';
 import { ChevronRight, LogOut, Menu, X } from 'lucide-react';
 import type { PortalId } from '../../shared/types.ts';
+import { ROLE_MAP } from '../../shared/constants.ts';
 import { APP_CONFIG } from '../../config/appConfig.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
+import { ApiClientError } from '../../services/apiClient.ts';
 import { EduvoLogo } from '../ui/EduvoLogo.tsx';
+import { SchoolLogoBadge } from '../ui/SchoolLogoBadge.tsx';
+import { UserAvatar } from '../ui/UserAvatar.tsx';
+import { ProfileModal } from '../profile/ProfileModal.tsx';
 
 export interface PortalNavItem {
   id: string;
@@ -35,16 +41,29 @@ export function PortalShell({
   children,
 }: PortalShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
   const [switchingMembership, setSwitchingMembership] = useState(false);
   const { session, bootstrapStatus, openAuthModal, switchMembership, logout } = useAuth();
+  const toast = useToast();
 
   const activeItem = navItems.find((item) => item.id === activeNavId) ?? navItems[0];
   const activeMemberships = session?.memberships.filter((m) => m.status === 'active') ?? [];
 
+  const activeRoleLabel = session?.activeMembership?.roleKeys?.length
+    ? session.activeMembership.roleKeys.map((rk) => ROLE_MAP[rk]?.label ?? rk).join(', ')
+    : 'No active role';
+
   const handleSwitchMembership = async (membershipId: string) => {
     setSwitchingMembership(true);
     try {
-      await switchMembership(membershipId);
+      const next = await switchMembership(membershipId);
+      const targetName =
+        next.activeMembership?.scope === 'platform'
+          ? 'Platform Super Admin'
+          : next.activeMembership?.schoolName ?? 'School workspace';
+      toast.success(`Switched to ${targetName}.`);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Unable to switch membership.');
     } finally {
       setSwitchingMembership(false);
     }
@@ -90,20 +109,62 @@ export function PortalShell({
         )}
       </div>
 
-      <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70">
-        <p className="text-xs font-medium text-slate-500">
-          {session ? 'Signed-in context' : 'Portal workspace'}
-        </p>
-        <p className="mt-0.5 text-sm font-semibold text-slate-900 truncate">
-          {session?.activeMembership?.schoolName
-            ? session.activeMembership.schoolName
-            : portalName}
-        </p>
-        <p className="mt-0.5 text-xs text-slate-500 truncate">
-          {session
-            ? `${session.user.fullName} · ${session.activeMembership?.roleKeys.join(', ') ?? 'No active role'}`
-            : roleContextLabel}
-        </p>
+      <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 space-y-2.5">
+        {session?.activeMembership?.schoolId && (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <SchoolLogoBadge
+              schoolId={session.activeMembership.schoolId}
+              schoolName={session.activeMembership.schoolName}
+              logoUrl={session.activeMembership.schoolLogoUrl}
+              hasLogo={Boolean(
+                session.activeMembership.schoolLogoObjectKey ||
+                  session.activeMembership.schoolLogoUrl,
+              )}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-slate-900 truncate">
+                {session.activeMembership.schoolName ?? portalName}
+              </p>
+              {session.activeMembership.schoolCode && (
+                <p className="text-[11px] font-medium text-slate-500 truncate">
+                  {session.activeMembership.schoolCode}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {session ? (
+          <button
+            type="button"
+            onClick={() => {
+              setProfileOpen(true);
+              onItemClick?.();
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg p-1.5 text-left transition hover:bg-white hover:ring-1 hover:ring-slate-200 cursor-pointer"
+          >
+            <UserAvatar
+              userId={session.user.id}
+              fullName={session.user.fullName}
+              avatarUrl={session.user.avatarUrl}
+              hasAvatar={Boolean(session.user.avatarObjectKey || session.user.avatarUrl)}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-semibold text-slate-900 truncate">
+                {session.user.fullName}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">{activeRoleLabel}</p>
+            </div>
+          </button>
+        ) : (
+          <div className="px-1">
+            <p className="text-xs font-medium text-slate-500">Portal workspace</p>
+            <p className="mt-0.5 text-sm font-semibold text-slate-900 truncate">{portalName}</p>
+            <p className="mt-0.5 text-xs text-slate-500 truncate">{roleContextLabel}</p>
+          </div>
+        )}
       </div>
 
       <nav
@@ -254,11 +315,29 @@ export function PortalShell({
                 )}
                 <button
                   type="button"
+                  onClick={() => setProfileOpen(true)}
+                  aria-label="Open profile and avatar settings"
+                  title="My profile picture & account"
+                  className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:border-slate-300 cursor-pointer shrink-0"
+                >
+                  <UserAvatar
+                    userId={session.user.id}
+                    fullName={session.user.fullName}
+                    avatarUrl={session.user.avatarUrl}
+                    hasAvatar={Boolean(session.user.avatarObjectKey || session.user.avatarUrl)}
+                    size="xs"
+                  />
+                  <span className="hidden md:inline max-w-[110px] truncate">
+                    {session.user.fullName.split(' ')[0]}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => void logout()}
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-slate-900 whitespace-nowrap shrink-0 transition-colors cursor-pointer min-h-[36px]"
                 >
                   <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Sign out</span>
+                  <span className="hidden sm:inline">Sign out</span>
                 </button>
               </>
             ) : (
@@ -286,6 +365,8 @@ export function PortalShell({
           </div>
         </footer>
       </div>
+
+      <ProfileModal open={profileOpen} onClose={() => setProfileOpen(false)} />
     </div>
   );
 }

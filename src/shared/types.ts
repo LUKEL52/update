@@ -57,9 +57,14 @@ export interface SchoolRecordDto {
   code: string;
   name: string;
   region: string;
+  logoObjectKey?: string | null;
+  logoUrl?: string | null;
   contactEmail: string | null;
   phone: string | null;
   address: string | null;
+  proprietorName?: string | null;
+  proprietorPhone?: string | null;
+  proprietorEmail?: string | null;
   status: SchoolStatus;
   createdAt: string;
   updatedAt: string;
@@ -69,6 +74,8 @@ export interface UserIdentityDto {
   id: string;
   email: string;
   fullName: string;
+  avatarObjectKey?: string | null;
+  avatarUrl?: string | null;
   isPlatformActive: boolean;
   createdAt: string;
   updatedAt: string;
@@ -80,6 +87,8 @@ export interface SchoolMembershipDto {
   schoolId: string | null;
   schoolName?: string | null;
   schoolCode?: string | null;
+  schoolLogoObjectKey?: string | null;
+  schoolLogoUrl?: string | null;
   scope: MembershipScope;
   roleKeys: RoleKey[];
   status: MembershipStatus;
@@ -90,6 +99,91 @@ export interface SchoolMembershipDto {
 export interface SchoolMembershipWithUserDto extends SchoolMembershipDto {
   userEmail: string;
   userFullName: string;
+  userAvatarObjectKey?: string | null;
+  userAvatarUrl?: string | null;
+}
+
+export interface PlatformNotificationDto {
+  id: string;
+  severity: 'info' | 'warning' | 'danger';
+  title: string;
+  message: string;
+  schoolId?: string;
+  schoolName?: string;
+  createdAt: string;
+}
+
+export interface CommandCentreSchoolRowDto {
+  id: string;
+  code: string;
+  name: string;
+  region: string;
+  logoObjectKey: string | null;
+  logoUrl: string | null;
+  proprietorName: string | null;
+  proprietorPhone: string | null;
+  proprietorEmail: string | null;
+  contactEmail: string | null;
+  phone: string | null;
+  enrolledStudents: number;
+  teachersAndStaff: number;
+  subscriptionStatus: 'trial' | 'active' | 'past_due' | 'expired' | 'cancelled' | 'none';
+  subscriptionPlanName: string | null;
+  subscriptionDueDate: string | null;
+  subscriptionAmountGhs: number;
+  schoolStatus: SchoolStatus;
+  createdAt: string;
+}
+
+export interface CommandCentreSummaryDto {
+  totals: {
+    totalSchools: number;
+    activeSchools: number;
+    pendingSchools: number;
+    suspendedSchools: number;
+    totalStudents: number;
+    totalTeachersAndStaff: number;
+    subscriptionRevenueGhs: number;
+    outstandingPaymentsGhs: number;
+    approachingDueCount: number;
+    overdueCount: number;
+  };
+  schools: CommandCentreSchoolRowDto[];
+  notifications: PlatformNotificationDto[];
+}
+
+export interface SchoolProfileSubscriptionItemDto {
+  id: string;
+  planName: string;
+  planCode: string;
+  billingCycle: 'termly' | 'annual';
+  status: 'trial' | 'active' | 'past_due' | 'expired' | 'cancelled';
+  startDate: string;
+  endDate: string;
+  amountGhs: number;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface SchoolProfileDto {
+  school: SchoolRecordDto;
+  stats: {
+    enrolledStudents: number;
+    teachersCount: number;
+    staffCount: number;
+    totalMembers: number;
+  };
+  currentSubscription: SchoolProfileSubscriptionItemDto | null;
+  subscriptionHistory: SchoolProfileSubscriptionItemDto[];
+  sms: {
+    creditBalance: number;
+    senderId: string | null;
+    unitCostGhs: number;
+    totalTopUpsGhs: number;
+    totalDispatches: number;
+    recentDispatchCount: number;
+  };
+  recentAuditLogs: AuditLogDto[];
 }
 
 export interface AuthSessionDto {

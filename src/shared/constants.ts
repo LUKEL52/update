@@ -272,6 +272,10 @@ export const ROLES: RoleDefinition[] = [
   },
 ];
 
+export const ROLE_MAP = Object.fromEntries(
+  ROLES.map((role) => [role.key, role]),
+) as Record<RoleDefinition['key'], RoleDefinition>;
+
 export const PHASE_1_CHECKLIST: Phase1ChecklistItem[] = [
   {
     id: 'structure',

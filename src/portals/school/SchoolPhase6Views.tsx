@@ -13,6 +13,7 @@ import {
   Textarea,
 } from '../../components/ui/index.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
 import { ApiClientError } from '../../services/apiClient.ts';
 import { domainApi } from '../../services/domainApi.ts';
 import { phase6Api } from '../../services/phase6Api.ts';
@@ -21,10 +22,13 @@ import { formatGhs } from '../../shared/domainValidation.ts';
 import type {
   AwardCategory,
   AwardDefinitionDto,
+  MonthlySmsBillingRecordDto,
   NoticeAudience,
   NoticeCategory,
   NoticeDto,
   SmsDispatchLogDto,
+  SmsGatewayStatusDto,
+  SmsTemplateDto,
   SmsTransactionDto,
   SmsWalletDto,
   StudentCertificateDto,
@@ -34,6 +38,8 @@ import {
   AWARD_CATEGORY_LABELS,
   calculateSmsSegments,
   SMS_DISPATCH_STATUS_LABELS,
+  SMS_TEMPLATES,
+  validateGhanaPhoneList,
 } from '../../shared/phase6Validation.ts';
 
 export function SchoolPhase6Views({
@@ -44,6 +50,7 @@ export function SchoolPhase6Views({
   renderGate: (title: string, description: string) => React.ReactNode;
 }) {
   const { token, session, bootstrapStatus, hasPermission } = useAuth();
+  const toast = useToast();
   const dbReady = bootstrapStatus?.databaseConfigured === true;
   const isSchool = session?.activeMembership?.scope === 'school';
 
@@ -64,6 +71,9 @@ export function SchoolPhase6Views({
   const [wallet, setWallet] = useState<SmsWalletDto | null>(null);
   const [smsTxs, setSmsTxs] = useState<SmsTransactionDto[]>([]);
   const [smsLogs, setSmsLogs] = useState<SmsDispatchLogDto[]>([]);
+  const [monthlyBilling, setMonthlyBilling] = useState<MonthlySmsBillingRecordDto[]>([]);
+  const [smsTemplates, setSmsTemplates] = useState<SmsTemplateDto[]>([...SMS_TEMPLATES]);
+  const [gatewayStatus, setGatewayStatus] = useState<SmsGatewayStatusDto | null>(null);
   const [gatewayConfigured, setGatewayConfigured] = useState(false);
 
   const [awards, setAwards] = useState<AwardDefinitionDto[]>([]);
@@ -72,7 +82,6 @@ export function SchoolPhase6Views({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Modals
   const [modalKind, setModalKind] = useState<null | 'notice' | 'sms' | 'award' | 'cert' | 'revoke'>(null);
@@ -83,6 +92,9 @@ export function SchoolPhase6Views({
   const [f4, setF4] = useState('');
   const [f5, setF5] = useState('');
   const [fBool, setFBool] = useState(true);
+  const [smsRecipientsText, setSmsRecipientsText] = useState('');
+  const [smsTemplateKey, setSmsTemplateKey] = useState('');
+  const [smsSandbox, setSmsSandbox] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [smsIdempotencyKey, setSmsIdempotencyKey] = useState('');
@@ -104,6 +116,11 @@ export function SchoolPhase6Views({
           setWallet(sms.wallet);
           setSmsTxs(sms.transactions);
           setSmsLogs(sms.logs);
+          setMonthlyBilling(sms.monthlyBilling ?? []);
+          if (sms.templates && sms.templates.length > 0) {
+            setSmsTemplates(sms.templates);
+          }
+          setGatewayStatus(sms.gatewayStatus ?? null);
           setGatewayConfigured(sms.gatewayConfigured);
         }
       } else if (canReadCerts) {
@@ -137,6 +154,9 @@ export function SchoolPhase6Views({
     setF4('');
     setF5('');
     setFBool(true);
+    setSmsRecipientsText('');
+    setSmsTemplateKey('');
+    setSmsSandbox(false);
     setFormErr(null);
     if (kind === 'sms') {
       const key =
@@ -151,7 +171,6 @@ export function SchoolPhase6Views({
     e.preventDefault();
     if (!token || !modalKind) return;
     setFormErr(null);
-    setStatusMsg(null);
     setSaving(true);
     try {
       if (modalKind === 'notice') {
@@ -163,31 +182,52 @@ export function SchoolPhase6Views({
           targetClassId: f4 === 'class' ? f5 : undefined,
           publishNow: fBool,
         });
-        setStatusMsg(fBool ? 'Notice published.' : 'Draft notice saved.');
+        toast.success(fBool ? 'Notice published.' : 'Draft notice saved.');
       } else if (modalKind === 'sms') {
+        const trimmedPhones = smsRecipientsText.trim();
+        let validatedRecipients: string[] | undefined;
+        if (trimmedPhones.length > 0) {
+          const checked = validateGhanaPhoneList(trimmedPhones);
+          if (checked.invalid.length > 0) {
+            const msg = `Invalid Ghanaian phone number(s): ${checked.invalid.slice(0, 3).join(', ')}.`;
+            setFormErr(msg);
+            toast.error(msg);
+            return;
+          }
+          validatedRecipients = checked.valid;
+        }
+        const effectiveCount = validatedRecipients ? validatedRecipients.length : Number(f2);
         const res = await phase6Api.dispatchSmsBatch(token, {
           audience: (f1 || 'parents') as NoticeAudience,
-          recipientCount: Number(f2),
+          recipientCount: effectiveCount,
+          ...(validatedRecipients ? { recipients: validatedRecipients } : {}),
           message: f3,
+          ...(smsTemplateKey ? { templateKey: smsTemplateKey } : {}),
+          ...(smsSandbox ? { sandbox: true } : {}),
           idempotencyKey: smsIdempotencyKey || undefined,
         });
         const label = SMS_DISPATCH_STATUS_LABELS[res.log.status] ?? res.log.status;
-        setStatusMsg(
-          res.deduplicated
-            ? `Duplicate submission skipped; existing batch status is "${label}".`
-            : res.log.status === 'queued_no_gateway'
-              ? `Logged ${res.log.creditsUsed} credits (${label} — no verified live provider adapter configured).`
-              : res.log.status === 'failed'
-                ? `SMS dispatch failed (${label}). Check the dispatch log for details.`
-                : `SMS batch recorded with status "${label}" (${res.log.creditsUsed} credits).`,
-        );
+        if (res.deduplicated) {
+          toast.info(`Duplicate submission skipped; existing batch status is "${label}".`);
+        } else if (res.log.status === 'failed') {
+          toast.error(res.log.providerNote ?? `SMS dispatch failed (${label}).`);
+        } else if (res.log.status === 'queued_no_gateway' || res.log.status === 'queued') {
+          toast.info(
+            res.log.providerNote ??
+              `Logged ${res.log.creditsUsed} credits (${label} — not yet delivered).`,
+          );
+        } else {
+          toast.success(
+            `SMS batch recorded with status "${label}" (${res.log.creditsUsed} credits).`,
+          );
+        }
       } else if (modalKind === 'award') {
         await phase6Api.createAward(token, {
           name: f1,
           category: (f2 || 'academic_excellence') as AwardCategory,
           description: f3 || undefined,
         });
-        setStatusMsg('Award definition created.');
+        toast.success('Award definition created.');
       } else if (modalKind === 'cert') {
         await phase6Api.issueCertificate(token, {
           studentId: f1,
@@ -197,15 +237,17 @@ export function SchoolPhase6Views({
           category: (f5 || 'academic_excellence') as AwardCategory,
           citation: undefined,
         });
-        setStatusMsg('Certificate issued with unique verification code.');
+        toast.success('Certificate issued with unique verification code.');
       } else if (modalKind === 'revoke' && revokeTarget) {
         await phase6Api.revokeCertificate(token, revokeTarget.id, f1);
-        setStatusMsg(`Certificate ${revokeTarget.certificateNumber} revoked.`);
+        toast.success(`Certificate ${revokeTarget.certificateNumber} revoked.`);
       }
       setModalKind(null);
       await loadData();
     } catch (err) {
-      setFormErr(err instanceof ApiClientError ? err.message : 'Request failed.');
+      const msg = err instanceof ApiClientError ? err.message : 'Request failed.';
+      setFormErr(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -228,8 +270,17 @@ export function SchoolPhase6Views({
       );
     }
 
+    const parsedPhoneCheck = smsRecipientsText.trim()
+      ? validateGhanaPhoneList(smsRecipientsText)
+      : { valid: [], invalid: [] };
+    const effectiveRecipientCount =
+      parsedPhoneCheck.valid.length > 0
+        ? parsedPhoneCheck.valid.length
+        : Number(f2) > 0
+          ? Number(f2)
+          : 0;
     const smsSegmentsPreview = calculateSmsSegments(f3);
-    const estCredits = smsSegmentsPreview * (Number(f2) > 0 ? Number(f2) : 0);
+    const estCredits = smsSegmentsPreview * effectiveRecipientCount;
 
     return (
       <>
@@ -245,8 +296,6 @@ export function SchoolPhase6Views({
             ) : undefined
           }
         />
-
-        {statusMsg && <p role="status" className="text-sm text-brand-700">{statusMsg}</p>}
 
         <Tabs
           ariaLabel="Communications tabs"
@@ -298,7 +347,21 @@ export function SchoolPhase6Views({
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => void phase6Api.updateNoticeStatus(token!, n.id, 'published').then(loadData)}
+                        onClick={() =>
+                          void phase6Api
+                            .updateNoticeStatus(token!, n.id, 'published')
+                            .then(() => {
+                              toast.success('Notice published.');
+                              return loadData();
+                            })
+                            .catch((err) => {
+                              toast.error(
+                                err instanceof ApiClientError
+                                  ? err.message
+                                  : 'Unable to publish notice.',
+                              );
+                            })
+                        }
                       >
                         Publish
                       </Button>
@@ -306,7 +369,21 @@ export function SchoolPhase6Views({
                       <Button
                         variant="ghost"
                         size="sm"
-                        onClick={() => void phase6Api.updateNoticeStatus(token!, n.id, 'archived').then(loadData)}
+                        onClick={() =>
+                          void phase6Api
+                            .updateNoticeStatus(token!, n.id, 'archived')
+                            .then(() => {
+                              toast.success('Notice archived.');
+                              return loadData();
+                            })
+                            .catch((err) => {
+                              toast.error(
+                                err instanceof ApiClientError
+                                  ? err.message
+                                  : 'Unable to archive notice.',
+                              );
+                            })
+                        }
                       >
                         Archive
                       </Button>
@@ -348,15 +425,51 @@ export function SchoolPhase6Views({
               <div className="rounded-lg border border-slate-200 bg-white p-5">
                 <p className="text-xs font-medium text-slate-500">Gateway status</p>
                 <p className="mt-2 text-lg font-semibold text-slate-900">
-                  {gatewayConfigured ? 'Live adapter active' : 'No live adapter'}
+                  {gatewayStatus?.readiness === 'awaiting_sender_approval'
+                    ? 'Awaiting Sender ID'
+                    : gatewayConfigured
+                      ? 'Arkesel active'
+                      : 'Not configured'}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  {gatewayConfigured
-                    ? 'Provider acceptance does not guarantee delivery until reconciled'
-                    : 'Batches queue locally without sending'}
+                  {gatewayStatus?.note ??
+                    (gatewayConfigured
+                      ? 'Provider acceptance does not guarantee delivery until reconciled'
+                      : 'Batches queue locally without sending')}
                 </p>
               </div>
             </div>
+
+            {gatewayStatus && gatewayStatus.readiness !== 'live_configured' && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                <p className="font-medium">
+                  {gatewayStatus.readiness === 'awaiting_sender_approval'
+                    ? `Arkesel Sender ID "${gatewayStatus.senderId ?? 'EDUVO'}" awaiting approval`
+                    : 'Live Arkesel SMS delivery is not active yet'}
+                </p>
+                <p className="mt-0.5 text-xs text-amber-800">{gatewayStatus.note}</p>
+              </div>
+            )}
+
+            <Card title="Monthly SMS billing records" padded={false}>
+              <DataTable
+                columns={[
+                  { key: 'month', header: 'Month', render: (m: MonthlySmsBillingRecordDto) => <span className="font-mono text-xs font-medium text-slate-900">{m.month}</span> },
+                  { key: 'batches', header: 'Batches', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.batchCount) },
+                  { key: 'deliv', header: 'Delivered', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.deliveredCount) },
+                  { key: 'failed', header: 'Failed', numeric: true, render: (m: MonthlySmsBillingRecordDto) => String(m.failedCount) },
+                  { key: 'net', header: 'Net credits', numeric: true, render: (m: MonthlySmsBillingRecordDto) => m.netCreditsUsed.toLocaleString('en-GH') },
+                  { key: 'cost', header: 'Usage cost', numeric: true, render: (m: MonthlySmsBillingRecordDto) => formatGhs(m.totalCostGhs) },
+                  { key: 'topup', header: 'Top-ups', numeric: true, render: (m: MonthlySmsBillingRecordDto) => formatGhs(m.topUpAmountGhs) },
+                ]}
+                rows={monthlyBilling}
+                rowKey={(m) => `${m.schoolId}-${m.month}`}
+                loading={loading}
+                error={null}
+                emptyTitle="No monthly SMS records yet"
+                emptyDescription="Credit top-ups and SMS dispatches will roll up automatically by month."
+              />
+            </Card>
 
             <Card title="SMS dispatch log" padded={false}>
               <DataTable
@@ -478,11 +591,32 @@ export function SchoolPhase6Views({
         <Modal
           open={modalKind === 'sms'}
           title="Queue SMS batch"
-          description="Deducts SMS credits accurately from the school wallet and records dispatch status."
+          description="Supports Ghanaian phone numbers (024..., +23324...), Arkesel templates, and atomic wallet credit accounting."
           onClose={() => setModalKind(null)}
         >
           <form onSubmit={handleSubmit} className="space-y-4">
             {formErr && <p role="alert" className="text-sm text-rose-700">{formErr}</p>}
+            <FormField id="sb-tpl" label="Message template (optional)">
+              <Select
+                id="sb-tpl"
+                value={smsTemplateKey}
+                onChange={(e) => {
+                  const key = e.target.value;
+                  setSmsTemplateKey(key);
+                  const found = smsTemplates.find((t) => t.key === key);
+                  if (found) {
+                    setF3(found.body);
+                  }
+                }}
+              >
+                <option value="">Custom message</option>
+                {smsTemplates.map((tpl) => (
+                  <option key={tpl.key} value={tpl.key}>
+                    {tpl.name}
+                  </option>
+                ))}
+              </Select>
+            </FormField>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField id="sb-aud" label="Audience">
                 <Select id="sb-aud" value={f1 || 'parents'} onChange={(e) => setF1(e.target.value)}>
@@ -491,13 +625,51 @@ export function SchoolPhase6Views({
                   <option value="all">All</option>
                 </Select>
               </FormField>
-              <FormField id="sb-rec" label="Recipient count" required>
-                <Input id="sb-rec" type="number" value={f2} onChange={(e) => setF2(e.target.value)} placeholder="50" />
+              <FormField
+                id="sb-rec"
+                label="Recipient count"
+                required={parsedPhoneCheck.valid.length === 0}
+                hint={parsedPhoneCheck.valid.length > 0 ? 'Auto-set from phone numbers below' : undefined}
+              >
+                <Input
+                  id="sb-rec"
+                  type="number"
+                  disabled={parsedPhoneCheck.valid.length > 0}
+                  value={parsedPhoneCheck.valid.length > 0 ? String(parsedPhoneCheck.valid.length) : f2}
+                  onChange={(e) => setF2(e.target.value)}
+                  placeholder="50"
+                />
               </FormField>
             </div>
+            <FormField
+              id="sb-phones"
+              label="Ghanaian phone numbers (optional for live Arkesel dispatch)"
+              hint={
+                smsRecipientsText.trim()
+                  ? `${parsedPhoneCheck.valid.length} valid${parsedPhoneCheck.invalid.length > 0 ? ` · ${parsedPhoneCheck.invalid.length} invalid (${parsedPhoneCheck.invalid.slice(0, 2).join(', ')})` : ''}`
+                  : 'Comma or newline separated, e.g. 0241234567, +233501234567'
+              }
+            >
+              <Textarea
+                id="sb-phones"
+                value={smsRecipientsText}
+                onChange={(e) => setSmsRecipientsText(e.target.value)}
+                placeholder={'0241234567\n+233501234567'}
+              />
+            </FormField>
             <FormField id="sb-msg" label="Message" required hint={`${f3.length} chars · ${smsSegmentsPreview} segment(s) · est. ${estCredits} credits`}>
               <Textarea id="sb-msg" value={f3} onChange={(e) => setF3(e.target.value)} />
             </FormField>
+            {gatewayConfigured && (
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={smsSandbox}
+                  onChange={(e) => setSmsSandbox(e.target.checked)}
+                />
+                Use Arkesel sandbox mode (no carrier delivery or billing)
+              </label>
+            )}
             <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
               <Button type="button" variant="ghost" onClick={() => setModalKind(null)}>Cancel</Button>
               <Button type="submit" loading={saving}>Submit SMS batch</Button>
@@ -540,7 +712,6 @@ export function SchoolPhase6Views({
         }
       />
 
-      {statusMsg && <p role="status" className="text-sm text-brand-700">{statusMsg}</p>}
       {previewCert && <CertificateView certificate={previewCert} onClose={() => setPreviewCert(null)} />}
 
       <Tabs

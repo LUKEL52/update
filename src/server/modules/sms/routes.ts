@@ -1,9 +1,11 @@
 import { Router, type Request } from 'express';
 import {
   isValidIdempotencyKey,
+  SMS_TEMPLATES,
   validateSmsDispatch,
   validateSmsTopUp,
 } from '../../../shared/phase6Validation.ts';
+import type { SmsGatewayStatusDto } from '../../../shared/phase6Types.ts';
 import type { ServerEnvConfig } from '../../config/env.ts';
 import { HttpError } from '../../middleware/errorHandler.ts';
 import {
@@ -14,6 +16,7 @@ import {
 import { resolveTenantContext } from '../../middleware/tenantContext.ts';
 import type { AuditRepository } from '../audit/repository.ts';
 import type { AuthService } from '../auth/service.ts';
+import { ArkeselSmsProviderAdapter, extractArkeselWebhookEventId } from './arkesel.ts';
 import {
   classifySmsDispatchError,
   resolveSmsProviderAdapter,
@@ -46,6 +49,53 @@ export function createSmsRouter(deps: {
 }) {
   const router = Router();
   const providerAdapter = deps.smsProvider ?? resolveSmsProviderAdapter(deps.env);
+
+  function buildGatewayStatus(): SmsGatewayStatusDto {
+    const isArkesel = providerAdapter instanceof ArkeselSmsProviderAdapter;
+    const senderId = isArkesel ? providerAdapter.defaultSenderId : (deps.env.smsSenderId ?? null);
+    const senderIdApproved = isArkesel ? providerAdapter.senderIdApproved : false;
+    const webhookEndpoint = `/api/v1/sms/webhooks/${providerAdapter.name === 'arkesel' ? 'arkesel' : providerAdapter.name}`;
+
+    if (!providerAdapter.isLiveDispatchEnabled) {
+      const isUnverified = providerAdapter.name.startsWith('unverified:');
+      return {
+        provider: providerAdapter.name,
+        configured: false,
+        senderId,
+        senderIdApproved: false,
+        webhooksSupported: false,
+        webhookEndpoint,
+        readiness: isUnverified ? 'unverified_provider' : 'unconfigured',
+        note: isUnverified
+          ? `Provider "${deps.env.smsProvider}" has no verified live adapter. Messages queue locally without sending.`
+          : 'Configure SMS_PROVIDER=arkesel, SMS_API_KEY, SMS_SENDER_ID, and SMS_WEBHOOK_SECRET on the server to enable live delivery.',
+      };
+    }
+
+    if (isArkesel && !senderIdApproved) {
+      return {
+        provider: providerAdapter.name,
+        configured: true,
+        senderId,
+        senderIdApproved: false,
+        webhooksSupported: providerAdapter.supportsDeliveryWebhooks,
+        webhookEndpoint,
+        readiness: 'awaiting_sender_approval',
+        note: `Arkesel API credentials are configured, but Sender ID "${senderId ?? 'EDUVO'}" is awaiting carrier approval. Live delivery is not confirmed yet.`,
+      };
+    }
+
+    return {
+      provider: providerAdapter.name,
+      configured: true,
+      senderId,
+      senderIdApproved: true,
+      webhooksSupported: providerAdapter.supportsDeliveryWebhooks,
+      webhookEndpoint,
+      readiness: 'live_configured',
+      note: 'Provider adapter active. Acceptance does not guarantee delivery until reconciled via webhook.',
+    };
+  }
 
   /**
    * Verified SMS provider delivery-status webhook callback.
@@ -83,16 +133,23 @@ export function createSmsRouter(deps: {
         return;
       }
 
-      const update = providerAdapter.parseWebhookPayload(req.body);
+      const bodyRecord =
+        req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+          ? (req.body as Record<string, unknown>)
+          : {};
+      const payloadToParse = Object.keys(bodyRecord).length > 0 ? bodyRecord : req.query;
+      const update = providerAdapter.parseWebhookPayload(payloadToParse);
       if (!update) {
         next(new HttpError(400, 'INVALID_WEBHOOK_PAYLOAD', 'Unrecognized delivery status payload.'));
         return;
       }
 
+      const eventId = extractArkeselWebhookEventId(req.headers);
       const reconciled = await deps.smsRepo.reconcileWebhookStatus({
         providerName: providerAdapter.name,
         providerMessageId: update.providerMessageId,
         status: update.status,
+        eventId,
         providerNote: update.providerNote,
         metadata: update.metadata,
       });
@@ -111,6 +168,11 @@ export function createSmsRouter(deps: {
   // All remaining routes require an authenticated EDUVO user session.
   router.use(createRequireAuth(deps.authService));
 
+  // Built-in Arkesel-compatible SMS message templates
+  router.get('/templates', (_req, res) => {
+    res.status(200).json({ data: SMS_TEMPLATES });
+  });
+
   // Platform Super Admin: view all school SMS wallets & record credit top-ups
   router.get('/wallets', requirePermission('platform.sms.manage'), async (_req, res, next) => {
     try {
@@ -121,6 +183,20 @@ export function createSmsRouter(deps: {
       next(err);
     }
   });
+
+  router.get(
+    '/monthly-billing/platform',
+    requirePermission('platform.sms.manage'),
+    async (_req, res, next) => {
+      try {
+        assertDb(deps.env.databaseConfigured);
+        const data = await deps.smsRepo.listPlatformMonthlyBillingRecords();
+        res.status(200).json({ data, gatewayStatus: buildGatewayStatus() });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   router.post('/top-up', requirePermission('platform.sms.manage'), async (req: RequestWithAuth, res, next) => {
     try {
@@ -149,6 +225,21 @@ export function createSmsRouter(deps: {
     }
   });
 
+  router.get(
+    '/monthly-billing',
+    resolveTenantContext,
+    requirePermission('school.sms.read'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        assertDb(deps.env.databaseConfigured);
+        const data = await deps.smsRepo.getMonthlyBillingRecords(req.tenantContext!.schoolId);
+        res.status(200).json({ data });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
   // School-scoped wallet, ledger, and dispatch logs
   router.get(
     '/my-wallet',
@@ -157,19 +248,24 @@ export function createSmsRouter(deps: {
     async (req: RequestWithAuth, res, next) => {
       try {
         assertDb(deps.env.databaseConfigured);
-        const [wallet, transactions, logs] = await Promise.all([
-          deps.smsRepo.getOrCreateWallet(req.tenantContext!.schoolId),
-          deps.smsRepo.listTransactions(req.tenantContext!.schoolId),
-          deps.smsRepo.listDispatchLogs(req.tenantContext!.schoolId),
+        const schoolId = req.tenantContext!.schoolId;
+        const [wallet, transactions, logs, monthlyBilling] = await Promise.all([
+          deps.smsRepo.getOrCreateWallet(schoolId),
+          deps.smsRepo.listTransactions(schoolId),
+          deps.smsRepo.listDispatchLogs(schoolId),
+          deps.smsRepo.getMonthlyBillingRecords(schoolId),
         ]);
         res.status(200).json({
           data: {
             wallet,
             transactions,
             logs,
+            monthlyBilling,
+            templates: SMS_TEMPLATES,
             gatewayConfigured: providerAdapter.isLiveDispatchEnabled,
             gatewayProvider: providerAdapter.name,
             webhooksSupported: providerAdapter.supportsDeliveryWebhooks,
+            gatewayStatus: buildGatewayStatus(),
           },
         });
       } catch (err) {
@@ -253,6 +349,8 @@ export function createSmsRouter(deps: {
             schoolId,
             audience: v.value.audience,
             recipientCount: v.value.recipientCount,
+            ...(v.value.recipients ? { recipients: v.value.recipients } : {}),
+            ...(v.value.sandbox ? { sandbox: true } : {}),
             segments: v.value.segments,
             message: v.value.message,
             senderId: reserved.wallet.senderId,

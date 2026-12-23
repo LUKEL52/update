@@ -93,6 +93,34 @@ export function createAuthRouter(authService: AuthService) {
     }
   });
 
+  router.post('/me/avatar', requireAuth, async (req: RequestWithAuth, res, next) => {
+    try {
+      const imageDataUrl = (req.body as { imageDataUrl?: unknown } | undefined)?.imageDataUrl;
+      const updatedUser = await authService.uploadMyAvatar(
+        req.auth!.userId,
+        req.auth!.activeMembership?.schoolId ?? null,
+        imageDataUrl,
+        readRequestId(res),
+      );
+      res.status(200).json({ data: updatedUser });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/me/avatar', requireAuth, async (req: RequestWithAuth, res, next) => {
+    try {
+      const updatedUser = await authService.removeMyAvatar(
+        req.auth!.userId,
+        req.auth!.activeMembership?.schoolId ?? null,
+        readRequestId(res),
+      );
+      res.status(200).json({ data: updatedUser });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/logout', requireAuth, async (req: RequestWithAuth, res, next) => {
     try {
       await authService.logout(

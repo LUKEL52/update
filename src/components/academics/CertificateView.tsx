@@ -1,6 +1,7 @@
+import { useAuth } from '../../context/AuthContext.tsx';
 import { AWARD_CATEGORY_LABELS } from '../../shared/phase6Validation.ts';
 import type { StudentCertificateDto } from '../../shared/phase6Types.ts';
-import { Button } from '../ui/index.ts';
+import { Button, SchoolLogoBadge } from '../ui/index.ts';
 
 function formatTerm(term?: string): string {
   if (!term) return '';
@@ -14,6 +15,12 @@ export function CertificateView({
   certificate: StudentCertificateDto;
   onClose?: () => void;
 }) {
+  const { session } = useAuth();
+  const schoolId = certificate.schoolId ?? session?.activeMembership?.schoolId ?? null;
+  const hasLogo = Boolean(
+    session?.activeMembership?.schoolId === schoolId &&
+      (session?.activeMembership?.schoolLogoObjectKey || session?.activeMembership?.schoolLogoUrl),
+  );
   const issuedDate = new Date(certificate.issuedAt).toLocaleDateString('en-GH', {
     dateStyle: 'long',
   });
@@ -37,9 +44,17 @@ export function CertificateView({
       </div>
 
       <div className="rounded-md border-2 border-brand-800 px-6 py-10 sm:px-12 text-center space-y-5">
-        <p className="font-mono text-xs uppercase tracking-[0.22em] text-brand-700">
-          {certificate.schoolName ?? 'EDUVO Partner School'}
-        </p>
+        <div className="flex flex-col items-center gap-2.5">
+          <SchoolLogoBadge
+            schoolId={schoolId}
+            schoolName={certificate.schoolName ?? 'EDUVO Partner School'}
+            hasLogo={hasLogo}
+            size="lg"
+          />
+          <p className="font-mono text-xs uppercase tracking-[0.22em] text-brand-700">
+            {certificate.schoolName ?? 'EDUVO Partner School'}
+          </p>
+        </div>
         <div className="space-y-1.5">
           <p className="text-xs uppercase tracking-[0.16em] text-slate-500">
             {AWARD_CATEGORY_LABELS[certificate.category]}

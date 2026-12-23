@@ -182,6 +182,7 @@ export interface ReportCardSubjectLineDto {
 }
 
 export interface ReportCardDto {
+  schoolId?: string;
   studentId: string;
   admissionNumber: string;
   studentName: string;

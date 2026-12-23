@@ -534,6 +534,7 @@ export class PrismaExamsRepository implements ExamsRepository {
       const averageScore = subjects.length > 0 ? roundMoney(totalScore / subjects.length) : 0;
 
       return {
+        schoolId,
         studentId: student.id,
         admissionNumber: student.admissionNumber,
         studentName: `${student.firstName} ${student.lastName}`,

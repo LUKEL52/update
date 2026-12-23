@@ -13,6 +13,7 @@ import {
   type DataTableColumn,
 } from '../../components/ui/index.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { useToast } from '../../context/ToastContext.tsx';
 import { ApiClientError } from '../../services/apiClient.ts';
 import { domainApi } from '../../services/domainApi.ts';
 import type {
@@ -38,6 +39,7 @@ export function SchoolExamsFeesViews({
   renderGate: (title: string, description: string) => React.ReactNode;
 }) {
   const { token, session, bootstrapStatus, hasPermission } = useAuth();
+  const toast = useToast();
   const dbReady = bootstrapStatus?.databaseConfigured === true;
   const isSchool = session?.activeMembership?.scope === 'school';
 
@@ -134,9 +136,12 @@ export function SchoolExamsFeesViews({
     setRepError(null);
     try {
       setReport(await domainApi.getReportCard(token, repStudentId, repTermId));
+      toast.success('Report card generated.');
     } catch (err) {
-      setRepError(err instanceof ApiClientError ? err.message : 'Could not load report card.');
+      const msg = err instanceof ApiClientError ? err.message : 'Could not load report card.';
+      setRepError(msg);
       setReport(null);
+      toast.error(msg);
     } finally {
       setRepLoading(false);
     }
@@ -148,6 +153,7 @@ export function SchoolExamsFeesViews({
     setFormErr(null);
     setSaving(true);
     try {
+      let successMessage = 'Operation completed successfully.';
       if (modalKind === 'exam') {
         await domainApi.createExam(token, {
           termId: f1,
@@ -157,6 +163,7 @@ export function SchoolExamsFeesViews({
           caMaxScore: Number(f5 || 30),
           examMaxScore: 100 - Number(f5 || 30),
         });
+        successMessage = 'Examination created successfully.';
       } else if (modalKind === 'feeItem') {
         await domainApi.createFeeItem(token, {
           termId: f1,
@@ -164,8 +171,10 @@ export function SchoolExamsFeesViews({
           amountGhs: Number(f3),
           isMandatory: true,
         });
+        successMessage = 'Fee item added successfully.';
       } else if (modalKind === 'generate') {
         await domainApi.generateInvoices(token, f1, f2 || undefined);
+        successMessage = 'Term invoices generated successfully.';
       } else if (modalKind === 'payment' && activeInvoice) {
         await domainApi.recordPayment(token, {
           invoiceId: activeInvoice.id,
@@ -173,8 +182,10 @@ export function SchoolExamsFeesViews({
           method: (f2 || 'mobile_money') as PaymentMethod,
           reference: f3 || undefined,
         });
+        successMessage = 'Payment recorded successfully.';
       } else if (modalKind === 'reverse' && activePayment) {
         await domainApi.reversePayment(token, activePayment.id, f1);
+        successMessage = 'Payment reversed and invoice balance updated.';
       }
       setModalKind(null);
       setF1('');
@@ -182,9 +193,12 @@ export function SchoolExamsFeesViews({
       setF3('');
       setF4('');
       setF5('');
+      toast.success(successMessage);
       await loadData();
     } catch (err) {
-      setFormErr(err instanceof ApiClientError ? err.message : 'Operation failed.');
+      const msg = err instanceof ApiClientError ? err.message : 'Operation failed.';
+      setFormErr(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -265,7 +279,17 @@ export function SchoolExamsFeesViews({
                         onClick={() =>
                           void domainApi
                             .updateExamStatus(token!, r.id, 'published')
-                            .then(() => loadData())
+                            .then(() => {
+                              toast.success(`Published and locked "${r.title}".`);
+                              return loadData();
+                            })
+                            .catch((err) => {
+                              toast.error(
+                                err instanceof ApiClientError
+                                  ? err.message
+                                  : 'Unable to publish examination.',
+                              );
+                            })
                         }
                       >
                         Publish & lock

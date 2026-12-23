@@ -81,6 +81,53 @@ export interface SmsDispatchLogDto {
   updatedAt?: string;
 }
 
+export interface SmsTemplateDto {
+  key: string;
+  name: string;
+  category: NoticeCategory;
+  description: string;
+  placeholders: string[];
+  body: string;
+}
+
+export interface MonthlySmsBillingRecordDto {
+  schoolId: string;
+  schoolName?: string;
+  schoolCode?: string;
+  month: string;
+  batchCount: number;
+  recipientsCount: number;
+  deliveredCount: number;
+  sentCount: number;
+  acceptedCount: number;
+  queuedCount: number;
+  failedCount: number;
+  pendingCount: number;
+  creditsDebited: number;
+  creditsRefunded: number;
+  netCreditsUsed: number;
+  totalCostGhs: number;
+  topUpCredits: number;
+  topUpAmountGhs: number;
+}
+
+export type SmsGatewayReadinessStatus =
+  | 'unconfigured'
+  | 'awaiting_sender_approval'
+  | 'live_configured'
+  | 'unverified_provider';
+
+export interface SmsGatewayStatusDto {
+  provider: string;
+  configured: boolean;
+  senderId: string | null;
+  senderIdApproved: boolean;
+  webhooksSupported: boolean;
+  webhookEndpoint: string;
+  readiness: SmsGatewayReadinessStatus;
+  note: string;
+}
+
 export type AwardCategory =
   | 'academic_excellence'
   | 'most_improved'
