@@ -1,0 +1,30 @@
+# Phases 3–5 Completion Checklist
+
+- [x] **Phase 3 — People & Academics**
+  - [x] MySQL InnoDB models with composite tenant foreign keys: `AcademicYear`, `AcademicTerm`, `SchoolClass`, `Subject`, `TeacherProfile`, `ClassSubjectAssignment`, `Student`, `Guardian`, `StudentGuardianLink`
+  - [x] `/api/v1/classes/*` routes for years, Ghana 3-term calendars, classes, subjects, and assignments
+  - [x] `/api/v1/students`, `/api/v1/teachers`, `/api/v1/parents`, `/api/v1/parents/links`, and parent self-service `/api/v1/parents/my-children`
+  - [x] Tenant-scoped photo object keys via `buildTenantPhotoKey`
+  - [x] Wired into School Administration, Teacher, and Parent portals
+- [x] **Phase 4 — Examinations, Results & Report Cards**
+  - [x] MySQL InnoDB models: `GradingScaleBand`, `Exam`, `ExamScore`, `ReportCardRemark`
+  - [x] Default Ghana grading scale (`1`–`9`) and server-computed totals/grades/remarks
+  - [x] Exam lifecycle (`draft`, `open`, `closed`, `published`) with edit lock (`409 EXAM_PUBLISHED_LOCKED`)
+  - [x] Teacher score entry restricted to assigned class + subject (`403 NOT_ASSIGNED_SUBJECT`)
+  - [x] Printable terminal report card with class position, class size, and teacher/headteacher remarks
+  - [x] Parent report card access restricted to linked wards and published exams only (`403 FORBIDDEN_WARD`)
+- [x] **Phase 5 — Fees, Payments (GHS) & SaaS Subscriptions**
+  - [x] MySQL InnoDB models: `FeeItem`, `StudentFeeInvoice`, `FeePayment`, `SubscriptionPlan`, `SchoolSubscription`
+  - [x] GHS fee items, term invoice generation, and receipt numbering (`RCP-YYYY-XXXXXX`)
+  - [x] Overpayment rejection (`409 OVERPAYMENT`)
+  - [x] Non-destructive payment reversals preserving audit history and restoring invoice balance
+  - [x] Parent self-service `/api/v1/fees/my-invoices` scoped strictly to linked wards
+  - [x] Super Admin SaaS plans & school subscription assignments (`/api/v1/subscriptions/plans`, `/schools`)
+  - [x] School leadership read-only subscription status (`/api/v1/subscriptions/my-school`)
+- [x] **Scope & Security Hygiene**
+  - [x] Zero attendance functionality anywhere in schema, API, UI, or documentation
+  - [x] Phase 6 routes (`/communications`, `/sms`, `/certificates`) remain fail-closed (`501 NOT_IMPLEMENTED_PHASE_6`)
+  - [x] Auth Bearer tokens kept strictly in React memory (zero Web Storage usage)
+  - [x] Automated tests covering Phases 1–5 (`tests/validation.test.ts`, `tests/api.test.ts`, `tests/phase2.test.ts`, `tests/phases3to5.test.ts`)
+- [ ] **Local Database Migration (User action on Windows 11)**
+  - [ ] Set `DATABASE_URL` in `.env` and run `npm run prisma:migrate:dev -- --name init_phases2_to_5`

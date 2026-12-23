@@ -1,0 +1,309 @@
+import { Router, type Request } from 'express';
+import {
+  isValidIdempotencyKey,
+  validateSmsDispatch,
+  validateSmsTopUp,
+} from '../../../shared/phase6Validation.ts';
+import type { ServerEnvConfig } from '../../config/env.ts';
+import { HttpError } from '../../middleware/errorHandler.ts';
+import {
+  createRequireAuth,
+  requirePermission,
+  type RequestWithAuth,
+} from '../../middleware/requireAuth.ts';
+import { resolveTenantContext } from '../../middleware/tenantContext.ts';
+import type { AuditRepository } from '../audit/repository.ts';
+import type { AuthService } from '../auth/service.ts';
+import {
+  classifySmsDispatchError,
+  resolveSmsProviderAdapter,
+  type SmsProviderAdapter,
+} from './provider.ts';
+import type { SmsRepository } from './repository.ts';
+
+function assertDb(configured: boolean) {
+  if (!configured) {
+    throw new HttpError(
+      503,
+      'DATABASE_NOT_CONFIGURED',
+      'MySQL is not configured yet. Set DATABASE_URL in .env and run Prisma migrations.',
+    );
+  }
+}
+
+function readRequestId(res: { locals: Record<string, unknown> }): string | undefined {
+  return typeof res.locals.requestId === 'string' ? res.locals.requestId : undefined;
+}
+
+type RequestWithRawBody = Request & { rawBody?: Buffer };
+
+export function createSmsRouter(deps: {
+  authService: AuthService;
+  smsRepo: SmsRepository;
+  auditRepo: AuditRepository;
+  env: ServerEnvConfig;
+  smsProvider?: SmsProviderAdapter;
+}) {
+  const router = Router();
+  const providerAdapter = deps.smsProvider ?? resolveSmsProviderAdapter(deps.env);
+
+  /**
+   * Verified SMS provider delivery-status webhook callback.
+   *
+   * Security:
+   * - Does NOT accept browser user sessions.
+   * - Verifies provider authenticity strictly via `providerAdapter.verifyWebhook(headers, rawBody)`.
+   * - Fails closed (503 if unconfigured / 401 if signature invalid).
+   */
+  router.post('/webhooks/:provider', async (req: RequestWithRawBody, res, next) => {
+    try {
+      assertDb(deps.env.databaseConfigured);
+      const requestedProvider = String(req.params.provider ?? '').trim().toLowerCase();
+      if (!providerAdapter.supportsDeliveryWebhooks || requestedProvider !== providerAdapter.name.toLowerCase()) {
+        next(
+          new HttpError(
+            503,
+            'SMS_WEBHOOK_UNAVAILABLE',
+            'Delivery status webhooks are not enabled for this SMS provider.',
+          ),
+        );
+        return;
+      }
+
+      const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {}), 'utf8');
+      const verification = providerAdapter.verifyWebhook(req.headers, rawBody);
+      if (!verification.ok) {
+        next(
+          new HttpError(
+            401,
+            'INVALID_WEBHOOK_SIGNATURE',
+            verification.reason ?? 'Webhook signature verification failed.',
+          ),
+        );
+        return;
+      }
+
+      const update = providerAdapter.parseWebhookPayload(req.body);
+      if (!update) {
+        next(new HttpError(400, 'INVALID_WEBHOOK_PAYLOAD', 'Unrecognized delivery status payload.'));
+        return;
+      }
+
+      const reconciled = await deps.smsRepo.reconcileWebhookStatus({
+        providerName: providerAdapter.name,
+        providerMessageId: update.providerMessageId,
+        status: update.status,
+        providerNote: update.providerNote,
+        metadata: update.metadata,
+      });
+
+      if (!reconciled) {
+        next(new HttpError(404, 'DISPATCH_NOT_FOUND', 'No matching SMS dispatch record was found.'));
+        return;
+      }
+
+      res.status(200).json({ data: reconciled });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // All remaining routes require an authenticated EDUVO user session.
+  router.use(createRequireAuth(deps.authService));
+
+  // Platform Super Admin: view all school SMS wallets & record credit top-ups
+  router.get('/wallets', requirePermission('platform.sms.manage'), async (_req, res, next) => {
+    try {
+      assertDb(deps.env.databaseConfigured);
+      const data = await deps.smsRepo.listAllWallets();
+      res.status(200).json({ data });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/top-up', requirePermission('platform.sms.manage'), async (req: RequestWithAuth, res, next) => {
+    try {
+      assertDb(deps.env.databaseConfigured);
+      const v = validateSmsTopUp(req.body ?? {});
+      if (!v.ok || !v.value) {
+        next(new HttpError(400, 'VALIDATION_ERROR', 'Check SMS top-up fields.', v.errors));
+        return;
+      }
+      const result = await deps.smsRepo.topUpWallet({
+        ...v.value,
+        recordedByUserId: req.auth!.userId,
+      });
+      await deps.auditRepo.append({
+        actorUserId: req.auth!.userId,
+        schoolId: v.value.schoolId,
+        action: 'sms.wallet.topped_up',
+        resourceType: 'sms_wallet',
+        resourceId: result.wallet.id,
+        metadata: { credits: v.value.credits, amountGhs: v.value.amountGhs },
+        requestId: readRequestId(res),
+      });
+      res.status(201).json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // School-scoped wallet, ledger, and dispatch logs
+  router.get(
+    '/my-wallet',
+    resolveTenantContext,
+    requirePermission('school.sms.read'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        assertDb(deps.env.databaseConfigured);
+        const [wallet, transactions, logs] = await Promise.all([
+          deps.smsRepo.getOrCreateWallet(req.tenantContext!.schoolId),
+          deps.smsRepo.listTransactions(req.tenantContext!.schoolId),
+          deps.smsRepo.listDispatchLogs(req.tenantContext!.schoolId),
+        ]);
+        res.status(200).json({
+          data: {
+            wallet,
+            transactions,
+            logs,
+            gatewayConfigured: providerAdapter.isLiveDispatchEnabled,
+            gatewayProvider: providerAdapter.name,
+            webhooksSupported: providerAdapter.supportsDeliveryWebhooks,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  router.post(
+    '/dispatch',
+    resolveTenantContext,
+    requirePermission('school.sms.send'),
+    async (req: RequestWithAuth, res, next) => {
+      try {
+        assertDb(deps.env.databaseConfigured);
+        const headerIdempotencyKey = req.header('idempotency-key');
+        const bodyObj = (req.body ?? {}) as Record<string, unknown>;
+        if (headerIdempotencyKey !== undefined && !isValidIdempotencyKey(headerIdempotencyKey)) {
+          next(
+            new HttpError(
+              400,
+              'VALIDATION_ERROR',
+              'Invalid Idempotency-Key header format.',
+            ),
+          );
+          return;
+        }
+
+        const v = validateSmsDispatch({
+          ...bodyObj,
+          idempotencyKey: headerIdempotencyKey ?? bodyObj.idempotencyKey,
+        });
+        if (!v.ok || !v.value) {
+          next(new HttpError(400, 'VALIDATION_ERROR', 'Check SMS dispatch fields.', v.errors));
+          return;
+        }
+
+        const schoolId = req.tenantContext!.schoolId;
+        let reserved: Awaited<ReturnType<SmsRepository['reserveDispatch']>>;
+        try {
+          reserved = await deps.smsRepo.reserveDispatch(schoolId, {
+            audience: v.value.audience,
+            recipientCount: v.value.recipientCount,
+            segments: v.value.segments,
+            messagePreview: v.value.message,
+            providerName: providerAdapter.name,
+            idempotencyKey: v.value.idempotencyKey,
+            createdByUserId: req.auth!.userId,
+          });
+        } catch (err) {
+          if (err instanceof Error && err.message === 'INSUFFICIENT_SMS_CREDITS') {
+            next(
+              new HttpError(
+                409,
+                'INSUFFICIENT_SMS_CREDITS',
+                'Insufficient SMS credit balance for this batch. Request a credit top-up from the Platform Super Admin.',
+              ),
+            );
+            return;
+          }
+          throw err;
+        }
+
+        // Idempotent retry: return the existing dispatch record without calling provider or charging twice.
+        if (reserved.deduplicated) {
+          res.status(200).json({
+            data: {
+              wallet: reserved.wallet,
+              log: reserved.log,
+              deduplicated: true,
+            },
+          });
+          return;
+        }
+
+        // Execute provider adapter outside the wallet DB transaction (never hold DB locks across network I/O).
+        let dispatchResult;
+        try {
+          dispatchResult = await providerAdapter.dispatch({
+            dispatchId: reserved.log.id,
+            schoolId,
+            audience: v.value.audience,
+            recipientCount: v.value.recipientCount,
+            segments: v.value.segments,
+            message: v.value.message,
+            senderId: reserved.wallet.senderId,
+            idempotencyKey: v.value.idempotencyKey,
+            timeoutMs: deps.env.smsTimeoutMs ?? 10000,
+          });
+        } catch (err) {
+          dispatchResult = classifySmsDispatchError(providerAdapter.name, err);
+        }
+
+        const finalized = await deps.smsRepo.finalizeDispatch(schoolId, {
+          dispatchId: reserved.log.id,
+          status: dispatchResult.status,
+          providerName: dispatchResult.providerName,
+          providerMessageId: dispatchResult.providerMessageId,
+          providerErrorCode: dispatchResult.providerErrorCode,
+          providerNote: dispatchResult.providerNote,
+          metadata: dispatchResult.metadata,
+          refundCredits: dispatchResult.refundCredits,
+          actorUserId: req.auth!.userId,
+        });
+
+        await deps.auditRepo.append({
+          actorUserId: req.auth!.userId,
+          schoolId,
+          action: 'sms.batch.dispatched',
+          resourceType: 'sms_dispatch_log',
+          resourceId: finalized.log.id,
+          metadata: {
+            creditsUsed: finalized.log.creditsUsed,
+            status: finalized.log.status,
+            audience: finalized.log.audience,
+            providerName: finalized.log.providerName,
+            providerMessageId: finalized.log.providerMessageId ?? null,
+            refunded: dispatchResult.refundCredits,
+          },
+          requestId: readRequestId(res),
+        });
+
+        res.status(201).json({
+          data: {
+            wallet: finalized.wallet,
+            log: finalized.log,
+            deduplicated: false,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  return router;
+}

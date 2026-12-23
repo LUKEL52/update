@@ -1,0 +1,845 @@
+// EDUVO — Complete Phases 2–6 MySQL Database Schema (Prisma)
+//
+// Scope:
+// - Phase 2: Multi-tenant identity, sessions, manual school onboarding, RBAC, audit logs
+// - Phase 3: Academic years/terms, classes, subjects, teacher assignments, students, guardians
+// - Phase 4: Grading scale, examinations, score entry, approval/publish locks, report card remarks
+// - Phase 5: GHS fee items, student invoices, payments/reversals, SaaS plans & school subscriptions
+// - Phase 6: Communications & notices, SMS credit wallets/billing/usage logs, certificates & awards
+//
+// Intentionally excluded:
+// - Attendance tracking (out of scope by product decision)
+//
+// Multi-tenancy & security notes (MySQL InnoDB):
+// - Never store plain-text passwords; passwordHash holds scrypt$<N>$<r>$<p>$<salt>$<hash>.
+// - Never store raw session tokens; Session.tokenHash holds a SHA-256 hex digest.
+// - MySQL does NOT have native Row-Level Security (RLS). Every tenant-owned table enforces
+//   schoolId in server queries AND InnoDB composite foreign keys (school_id, ref_id) so
+//   cross-school relations are structurally impossible.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — Identity, Tenancy, RBAC & Audit
+// ---------------------------------------------------------------------------
+
+enum SchoolStatus {
+  PENDING_ACTIVATION
+  ACTIVE
+  SUSPENDED
+}
+
+enum MembershipScope {
+  PLATFORM
+  SCHOOL
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  REVOKED
+}
+
+enum RoleKey {
+  PLATFORM_SUPER_ADMIN
+  PROPRIETOR
+  HEADTEACHER
+  ACCOUNTANT
+  SECRETARY
+  ACADEMIC_OFFICER
+  TEACHER
+  PARENT_GUARDIAN
+}
+
+model School {
+  id           String       @id @default(uuid()) @db.Char(36)
+  code         String       @unique @db.VarChar(20)
+  name         String       @db.VarChar(120)
+  region       String       @db.VarChar(80)
+  contactEmail String?      @map("contact_email") @db.VarChar(254)
+  phone        String?      @db.VarChar(40)
+  address      String?      @db.VarChar(255)
+  status       SchoolStatus @default(PENDING_ACTIVATION)
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  memberships        SchoolMembership[]
+  auditLogs          AuditLog[]
+  academicYears      AcademicYear[]
+  academicTerms      AcademicTerm[]
+  classes            SchoolClass[]
+  subjects           Subject[]
+  teachers           TeacherProfile[]
+  classAssignments   ClassSubjectAssignment[]
+  students           Student[]
+  guardians          Guardian[]
+  guardianLinks      StudentGuardianLink[]
+  gradingScaleBands  GradingScaleBand[]
+  exams              Exam[]
+  examScores         ExamScore[]
+  reportCardRemarks  ReportCardRemark[]
+  feeItems           FeeItem[]
+  studentFeeInvoices StudentFeeInvoice[]
+  feePayments        FeePayment[]
+  subscriptions      SchoolSubscription[]
+  notices            Notice[]
+  smsWallet          SmsWallet?
+  smsTransactions    SmsTransaction[]
+  smsDispatchLogs    SmsDispatchLog[]
+  awardDefinitions   AwardDefinition[]
+  certificates       StudentCertificate[]
+
+  @@index([status])
+  @@map("schools")
+}
+
+model User {
+  id               String   @id @default(uuid()) @db.Char(36)
+  email            String   @unique @db.VarChar(254)
+  fullName         String   @map("full_name") @db.VarChar(150)
+  passwordHash     String?  @map("password_hash") @db.Text
+  isPlatformActive Boolean  @default(true) @map("is_platform_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  memberships     SchoolMembership[]
+  sessions        Session[]
+  auditLogs       AuditLog[]         @relation("AuditActor")
+  teacherProfiles TeacherProfile[]
+  guardianRecords Guardian[]
+
+  @@index([isPlatformActive])
+  @@map("users")
+}
+
+model SchoolMembership {
+  id        String           @id @default(uuid()) @db.Char(36)
+  userId    String           @map("user_id") @db.Char(36)
+  schoolId  String?          @map("school_id") @db.Char(36)
+  tenantKey String           @map("tenant_key") @db.VarChar(36)
+  scope     MembershipScope
+  status    MembershipStatus @default(INVITED)
+  createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
+
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  school          School?          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  roleAssignments RoleAssignment[]
+  activeSessions  Session[]        @relation("SessionActiveMembership")
+
+  @@unique([userId, tenantKey, scope])
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@index([userId, status])
+  @@map("school_memberships")
+}
+
+model RoleAssignment {
+  id           String   @id @default(uuid()) @db.Char(36)
+  membershipId String   @map("membership_id") @db.Char(36)
+  roleKey      RoleKey  @map("role_key")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  membership SchoolMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
+
+  @@unique([membershipId, roleKey])
+  @@index([roleKey])
+  @@map("role_assignments")
+}
+
+model Session {
+  id                 String    @id @default(uuid()) @db.Char(36)
+  userId             String    @map("user_id") @db.Char(36)
+  tokenHash          String    @unique @map("token_hash") @db.Char(64)
+  activeMembershipId String?   @map("active_membership_id") @db.Char(36)
+  expiresAt          DateTime  @map("expires_at")
+  revokedAt          DateTime? @map("revoked_at")
+  userAgent          String?   @map("user_agent") @db.VarChar(255)
+  ipAddress          String?   @map("ip_address") @db.VarChar(64)
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activeMembership SchoolMembership? @relation("SessionActiveMembership", fields: [activeMembershipId], references: [id], onDelete: SetNull)
+
+  @@index([userId, expiresAt])
+  @@index([activeMembershipId])
+  @@map("sessions")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid()) @db.Char(36)
+  actorUserId  String   @map("actor_user_id") @db.Char(36)
+  schoolId     String?  @map("school_id") @db.Char(36)
+  action       String   @db.VarChar(100)
+  resourceType String   @map("resource_type") @db.VarChar(64)
+  resourceId   String?  @map("resource_id") @db.VarChar(64)
+  metadataJson String?  @map("metadata_json") @db.Text
+  requestId    String?  @map("request_id") @db.VarChar(64)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  actor  User    @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  school School? @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+
+  @@index([schoolId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([action])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Academics, People & Tenant-Safe Relationships
+// ---------------------------------------------------------------------------
+
+enum TermName {
+  TERM_1
+  TERM_2
+  TERM_3
+}
+
+enum Gender {
+  FEMALE
+  MALE
+  OTHER
+}
+
+enum StudentStatus {
+  ACTIVE
+  GRADUATED
+  TRANSFERRED
+  WITHDRAWN
+}
+
+enum StaffStatus {
+  ACTIVE
+  ON_LEAVE
+  INACTIVE
+}
+
+model AcademicYear {
+  id        String   @id @default(uuid()) @db.Char(36)
+  schoolId  String   @map("school_id") @db.Char(36)
+  label     String   @db.VarChar(32)
+  startDate DateTime @map("start_date") @db.Date
+  endDate   DateTime @map("end_date") @db.Date
+  isCurrent Boolean  @default(false) @map("is_current")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  terms  AcademicTerm[]
+
+  @@unique([schoolId, label])
+  @@unique([schoolId, id])
+  @@index([schoolId, isCurrent])
+  @@map("academic_years")
+}
+
+model AcademicTerm {
+  id             String   @id @default(uuid()) @db.Char(36)
+  schoolId       String   @map("school_id") @db.Char(36)
+  academicYearId String   @map("academic_year_id") @db.Char(36)
+  name           TermName
+  startDate      DateTime @map("start_date") @db.Date
+  endDate        DateTime @map("end_date") @db.Date
+  isCurrent      Boolean  @default(false) @map("is_current")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  school             School              @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  academicYear       AcademicYear        @relation(fields: [schoolId, academicYearId], references: [schoolId, id], onDelete: Restrict)
+  exams              Exam[]
+  reportCardRemarks  ReportCardRemark[]
+  feeItems           FeeItem[]
+  studentFeeInvoices StudentFeeInvoice[]
+  certificates       StudentCertificate[]
+
+  @@unique([schoolId, academicYearId, name])
+  @@unique([schoolId, id])
+  @@index([schoolId, isCurrent])
+  @@map("academic_terms")
+}
+
+model SchoolClass {
+  id        String   @id @default(uuid()) @db.Char(36)
+  schoolId  String   @map("school_id") @db.Char(36)
+  name      String   @db.VarChar(80)
+  level     String   @db.VarChar(40)
+  stream    String?  @db.VarChar(20)
+  capacity  Int?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school      School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  assignments ClassSubjectAssignment[]
+  students    Student[]
+  exams       Exam[]
+  notices     Notice[]
+
+  @@unique([schoolId, name])
+  @@unique([schoolId, id])
+  @@index([schoolId, level])
+  @@map("school_classes")
+}
+
+model Subject {
+  id        String   @id @default(uuid()) @db.Char(36)
+  schoolId  String   @map("school_id") @db.Char(36)
+  code      String   @db.VarChar(20)
+  name      String   @db.VarChar(100)
+  isCore    Boolean  @default(true) @map("is_core")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school      School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  assignments ClassSubjectAssignment[]
+  exams       Exam[]
+
+  @@unique([schoolId, code])
+  @@unique([schoolId, id])
+  @@map("subjects")
+}
+
+model TeacherProfile {
+  id             String      @id @default(uuid()) @db.Char(36)
+  schoolId       String      @map("school_id") @db.Char(36)
+  userId         String?     @map("user_id") @db.Char(36)
+  staffCode      String      @map("staff_code") @db.VarChar(32)
+  fullName       String      @map("full_name") @db.VarChar(150)
+  email          String?     @db.VarChar(254)
+  phone          String?     @db.VarChar(40)
+  qualification  String?     @db.VarChar(120)
+  photoObjectKey String?     @map("photo_object_key") @db.VarChar(255)
+  status         StaffStatus @default(ACTIVE)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  school      School                   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user        User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  assignments ClassSubjectAssignment[]
+
+  @@unique([schoolId, staffCode])
+  @@unique([schoolId, id])
+  @@index([schoolId, userId])
+  @@index([schoolId, status])
+  @@map("teacher_profiles")
+}
+
+model ClassSubjectAssignment {
+  id        String   @id @default(uuid()) @db.Char(36)
+  schoolId  String   @map("school_id") @db.Char(36)
+  classId   String   @map("class_id") @db.Char(36)
+  subjectId String   @map("subject_id") @db.Char(36)
+  teacherId String   @map("teacher_id") @db.Char(36)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  school      School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  schoolClass SchoolClass    @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  subject     Subject        @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+  teacher     TeacherProfile @relation(fields: [schoolId, teacherId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, classId, subjectId])
+  @@index([schoolId, teacherId])
+  @@map("class_subject_assignments")
+}
+
+model Student {
+  id              String        @id @default(uuid()) @db.Char(36)
+  schoolId        String        @map("school_id") @db.Char(36)
+  admissionNumber String        @map("admission_number") @db.VarChar(32)
+  firstName       String        @map("first_name") @db.VarChar(80)
+  lastName        String        @map("last_name") @db.VarChar(80)
+  gender          Gender
+  dateOfBirth     DateTime?     @map("date_of_birth") @db.Date
+  classId         String        @map("class_id") @db.Char(36)
+  house           String?       @db.VarChar(60)
+  photoObjectKey  String?       @map("photo_object_key") @db.VarChar(255)
+  status          StudentStatus @default(ACTIVE)
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  school            School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  schoolClass       SchoolClass           @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  guardianLinks     StudentGuardianLink[]
+  examScores        ExamScore[]
+  reportCardRemarks ReportCardRemark[]
+  feeInvoices       StudentFeeInvoice[]
+  certificates      StudentCertificate[]
+
+  @@unique([schoolId, admissionNumber])
+  @@unique([schoolId, id])
+  @@index([schoolId, classId])
+  @@index([schoolId, status])
+  @@map("students")
+}
+
+model Guardian {
+  id        String   @id @default(uuid()) @db.Char(36)
+  schoolId  String   @map("school_id") @db.Char(36)
+  userId    String?  @map("user_id") @db.Char(36)
+  fullName  String   @map("full_name") @db.VarChar(150)
+  email     String?  @db.VarChar(254)
+  phone     String   @db.VarChar(40)
+  occupation String? @db.VarChar(100)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  school       School                @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  user         User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  studentLinks StudentGuardianLink[]
+
+  @@unique([schoolId, id])
+  @@index([schoolId, userId])
+  @@index([schoolId, phone])
+  @@map("guardians")
+}
+
+model StudentGuardianLink {
+  id           String   @id @default(uuid()) @db.Char(36)
+  schoolId     String   @map("school_id") @db.Char(36)
+  studentId    String   @map("student_id") @db.Char(36)
+  guardianId   String   @map("guardian_id") @db.Char(36)
+  relationship String   @db.VarChar(40)
+  isPrimary    Boolean  @default(false) @map("is_primary")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  school   School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student  Student  @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  guardian Guardian @relation(fields: [schoolId, guardianId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, studentId, guardianId])
+  @@index([schoolId, guardianId])
+  @@map("student_guardian_links")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — Examinations, Results & Report Cards
+// ---------------------------------------------------------------------------
+
+enum ExamStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  PUBLISHED
+}
+
+model GradingScaleBand {
+  id         String   @id @default(uuid()) @db.Char(36)
+  schoolId   String   @map("school_id") @db.Char(36)
+  label      String   @db.VarChar(16)
+  minScore   Decimal  @map("min_score") @db.Decimal(5, 2)
+  maxScore   Decimal  @map("max_score") @db.Decimal(5, 2)
+  gradePoint Int      @map("grade_point")
+  remark     String   @db.VarChar(60)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, label])
+  @@index([schoolId, gradePoint])
+  @@map("grading_scale_bands")
+}
+
+model Exam {
+  id                String     @id @default(uuid()) @db.Char(36)
+  schoolId          String     @map("school_id") @db.Char(36)
+  termId            String     @map("term_id") @db.Char(36)
+  classId           String     @map("class_id") @db.Char(36)
+  subjectId         String     @map("subject_id") @db.Char(36)
+  title             String     @db.VarChar(120)
+  caMaxScore        Decimal    @default(30.00) @map("ca_max_score") @db.Decimal(5, 2)
+  examMaxScore      Decimal    @default(70.00) @map("exam_max_score") @db.Decimal(5, 2)
+  status            ExamStatus @default(DRAFT)
+  publishedAt       DateTime?  @map("published_at")
+  publishedByUserId String?    @map("published_by_user_id") @db.Char(36)
+  createdAt         DateTime   @default(now()) @map("created_at")
+  updatedAt         DateTime   @updatedAt @map("updated_at")
+
+  school      School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term        AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+  schoolClass SchoolClass  @relation(fields: [schoolId, classId], references: [schoolId, id], onDelete: Restrict)
+  subject     Subject      @relation(fields: [schoolId, subjectId], references: [schoolId, id], onDelete: Restrict)
+  scores      ExamScore[]
+
+  @@unique([schoolId, termId, classId, subjectId])
+  @@unique([schoolId, id])
+  @@index([schoolId, status])
+  @@map("exams")
+}
+
+model ExamScore {
+  id              String   @id @default(uuid()) @db.Char(36)
+  schoolId        String   @map("school_id") @db.Char(36)
+  examId          String   @map("exam_id") @db.Char(36)
+  studentId       String   @map("student_id") @db.Char(36)
+  caScore         Decimal  @map("ca_score") @db.Decimal(5, 2)
+  examScore       Decimal  @map("exam_score") @db.Decimal(5, 2)
+  totalScore      Decimal  @map("total_score") @db.Decimal(5, 2)
+  gradeLabel      String   @map("grade_label") @db.VarChar(16)
+  remark          String   @db.VarChar(60)
+  enteredByUserId String   @map("entered_by_user_id") @db.Char(36)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  school  School  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  exam    Exam    @relation(fields: [schoolId, examId], references: [schoolId, id], onDelete: Restrict)
+  student Student @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, examId, studentId])
+  @@index([schoolId, studentId])
+  @@map("exam_scores")
+}
+
+model ReportCardRemark {
+  id                 String    @id @default(uuid()) @db.Char(36)
+  schoolId           String    @map("school_id") @db.Char(36)
+  termId             String    @map("term_id") @db.Char(36)
+  studentId          String    @map("student_id") @db.Char(36)
+  classTeacherRemark String?   @map("class_teacher_remark") @db.VarChar(500)
+  headteacherRemark  String?   @map("headteacher_remark") @db.VarChar(500)
+  nextTermBegins     DateTime? @map("next_term_begins") @db.Date
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  school  School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term    AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+  student Student      @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, termId, studentId])
+  @@map("report_card_remarks")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Fees, Payments (GHS) & SaaS Subscriptions
+// ---------------------------------------------------------------------------
+
+enum InvoiceStatus {
+  UNPAID
+  PARTIAL
+  PAID
+  VOID
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  BANK_TRANSFER
+  CHEQUE
+}
+
+enum BillingCycle {
+  TERMLY
+  ANNUAL
+}
+
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  EXPIRED
+  CANCELLED
+}
+
+model FeeItem {
+  id          String   @id @default(uuid()) @db.Char(36)
+  schoolId    String   @map("school_id") @db.Char(36)
+  termId      String   @map("term_id") @db.Char(36)
+  classId     String?  @map("class_id") @db.Char(36)
+  name        String   @db.VarChar(120)
+  amountGhs   Decimal  @map("amount_ghs") @db.Decimal(12, 2)
+  isMandatory Boolean  @default(true) @map("is_mandatory")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  school School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term   AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+
+  @@index([schoolId, termId])
+  @@map("fee_items")
+}
+
+model StudentFeeInvoice {
+  id             String        @id @default(uuid()) @db.Char(36)
+  schoolId       String        @map("school_id") @db.Char(36)
+  termId         String        @map("term_id") @db.Char(36)
+  studentId      String        @map("student_id") @db.Char(36)
+  invoiceNumber  String        @map("invoice_number") @db.VarChar(40)
+  totalAmountGhs Decimal       @map("total_amount_ghs") @db.Decimal(12, 2)
+  paidAmountGhs  Decimal       @default(0.00) @map("paid_amount_ghs") @db.Decimal(12, 2)
+  status         InvoiceStatus @default(UNPAID)
+  dueDate        DateTime?     @map("due_date") @db.Date
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  school   School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  term     AcademicTerm @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+  student  Student      @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  payments FeePayment[]
+
+  @@unique([schoolId, invoiceNumber])
+  @@unique([schoolId, id])
+  @@index([schoolId, termId, status])
+  @@index([schoolId, studentId])
+  @@map("student_fee_invoices")
+}
+
+model FeePayment {
+  id               String        @id @default(uuid()) @db.Char(36)
+  schoolId         String        @map("school_id") @db.Char(36)
+  invoiceId        String        @map("invoice_id") @db.Char(36)
+  receiptNumber    String        @map("receipt_number") @db.VarChar(40)
+  amountGhs        Decimal       @map("amount_ghs") @db.Decimal(12, 2)
+  method           PaymentMethod
+  reference        String?       @db.VarChar(80)
+  paidAt           DateTime      @default(now()) @map("paid_at")
+  recordedByUserId String        @map("recorded_by_user_id") @db.Char(36)
+  reversedAt       DateTime?     @map("reversed_at")
+  reversedByUserId String?       @map("reversed_by_user_id") @db.Char(36)
+  reversalReason   String?       @map("reversal_reason") @db.VarChar(255)
+  createdAt        DateTime      @default(now()) @map("created_at")
+
+  school  School            @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  invoice StudentFeeInvoice @relation(fields: [schoolId, invoiceId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, receiptNumber])
+  @@index([schoolId, invoiceId])
+  @@index([schoolId, paidAt])
+  @@map("fee_payments")
+}
+
+model SubscriptionPlan {
+  id           String       @id @default(uuid()) @db.Char(36)
+  code         String       @unique @db.VarChar(32)
+  name         String       @db.VarChar(100)
+  billingCycle BillingCycle @map("billing_cycle")
+  priceGhs     Decimal      @map("price_ghs") @db.Decimal(12, 2)
+  maxStudents  Int          @map("max_students")
+  maxStaff     Int          @map("max_staff")
+  isActive     Boolean      @default(true) @map("is_active")
+  createdAt    DateTime     @default(now()) @map("created_at")
+  updatedAt    DateTime     @updatedAt @map("updated_at")
+
+  subscriptions SchoolSubscription[]
+
+  @@map("subscription_plans")
+}
+
+model SchoolSubscription {
+  id        String             @id @default(uuid()) @db.Char(36)
+  schoolId  String             @map("school_id") @db.Char(36)
+  planId    String             @map("plan_id") @db.Char(36)
+  status    SubscriptionStatus @default(TRIAL)
+  startDate DateTime           @map("start_date") @db.Date
+  endDate   DateTime           @map("end_date") @db.Date
+  amountGhs Decimal            @map("amount_ghs") @db.Decimal(12, 2)
+  notes     String?            @db.VarChar(255)
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+
+  school School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  plan   SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([schoolId, status])
+  @@index([endDate])
+  @@map("school_subscriptions")
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — Communications, SMS Usage & Billing, Certificates & Awards
+// ---------------------------------------------------------------------------
+
+enum NoticeAudience {
+  ALL
+  PARENTS
+  TEACHERS
+  CLASS
+}
+
+enum NoticeCategory {
+  ANNOUNCEMENT
+  EXAM_NOTICE
+  FEE_REMINDER
+  GENERAL
+}
+
+enum NoticeStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum SmsTransactionType {
+  TOP_UP
+  USAGE_DEBIT
+  REFUND
+}
+
+enum SmsDispatchStatus {
+  QUEUED
+  QUEUED_NO_GATEWAY
+  ACCEPTED_BY_PROVIDER
+  SENT
+  DELIVERED
+  FAILED
+  UNKNOWN_PENDING
+}
+
+enum AwardCategory {
+  ACADEMIC_EXCELLENCE
+  MOST_IMPROVED
+  SUBJECT_AWARD
+  LEADERSHIP
+  GRADUATION
+  SPECIAL_HONOUR
+}
+
+enum CertificateStatus {
+  ISSUED
+  REVOKED
+}
+
+model Notice {
+  id              String         @id @default(uuid()) @db.Char(36)
+  schoolId        String         @map("school_id") @db.Char(36)
+  title           String         @db.VarChar(140)
+  body            String         @db.Text
+  category        NoticeCategory @default(ANNOUNCEMENT)
+  audience        NoticeAudience @default(ALL)
+  targetClassId   String?        @map("target_class_id") @db.Char(36)
+  status          NoticeStatus   @default(DRAFT)
+  publishedAt     DateTime?      @map("published_at")
+  createdByUserId String         @map("created_by_user_id") @db.Char(36)
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  school      School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  targetClass SchoolClass? @relation(fields: [schoolId, targetClassId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, id])
+  @@index([schoolId, status, publishedAt])
+  @@index([schoolId, audience])
+  @@map("notices")
+}
+
+model SmsWallet {
+  id            String   @id @default(uuid()) @db.Char(36)
+  schoolId      String   @unique @map("school_id") @db.Char(36)
+  senderId      String?  @map("sender_id") @db.VarChar(11)
+  creditBalance Int      @default(0) @map("credit_balance")
+  unitCostGhs   Decimal  @default(0.0500) @map("unit_cost_ghs") @db.Decimal(6, 4)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  school       School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  transactions SmsTransaction[]
+  dispatchLogs SmsDispatchLog[]
+
+  @@unique([schoolId, id])
+  @@map("sms_wallets")
+}
+
+model SmsTransaction {
+  id               String             @id @default(uuid()) @db.Char(36)
+  schoolId         String             @map("school_id") @db.Char(36)
+  walletId         String             @map("wallet_id") @db.Char(36)
+  type             SmsTransactionType
+  credits          Int
+  amountGhs        Decimal            @default(0.00) @map("amount_ghs") @db.Decimal(12, 2)
+  reference        String?            @db.VarChar(80)
+  idempotencyKey   String?            @map("idempotency_key") @db.VarChar(128)
+  notes            String?            @db.VarChar(255)
+  recordedByUserId String             @map("recorded_by_user_id") @db.Char(36)
+  createdAt        DateTime           @default(now()) @map("created_at")
+
+  school School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  wallet SmsWallet @relation(fields: [schoolId, walletId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, idempotencyKey])
+  @@index([schoolId, createdAt])
+  @@map("sms_transactions")
+}
+
+model SmsDispatchLog {
+  id                   String            @id @default(uuid()) @db.Char(36)
+  schoolId             String            @map("school_id") @db.Char(36)
+  walletId             String            @map("wallet_id") @db.Char(36)
+  idempotencyKey       String?           @map("idempotency_key") @db.VarChar(128)
+  audience             NoticeAudience    @default(PARENTS)
+  recipientCount       Int               @map("recipient_count")
+  segments             Int               @default(1)
+  creditsUsed          Int               @map("credits_used")
+  unitCostGhs          Decimal           @map("unit_cost_ghs") @db.Decimal(6, 4)
+  totalCostGhs         Decimal           @map("total_cost_ghs") @db.Decimal(12, 2)
+  messagePreview       String            @map("message_preview") @db.VarChar(320)
+  senderId             String?           @map("sender_id") @db.VarChar(11)
+  status               SmsDispatchStatus @default(QUEUED_NO_GATEWAY)
+  providerName         String            @map("provider_name") @db.VarChar(40)
+  providerMessageId    String?           @map("provider_message_id") @db.VarChar(128)
+  providerErrorCode    String?           @map("provider_error_code") @db.VarChar(64)
+  providerNote         String?           @map("provider_note") @db.VarChar(255)
+  providerMetadataJson String?           @map("provider_metadata_json") @db.Text
+  reconciledAt         DateTime?         @map("reconciled_at")
+  createdByUserId      String            @map("created_by_user_id") @db.Char(36)
+  createdAt            DateTime          @default(now()) @map("created_at")
+  updatedAt            DateTime          @default(now()) @updatedAt @map("updated_at")
+
+  school School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  wallet SmsWallet @relation(fields: [schoolId, walletId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, idempotencyKey])
+  @@index([schoolId, createdAt])
+  @@index([schoolId, status])
+  @@index([providerMessageId])
+  @@map("sms_dispatch_logs")
+}
+
+model AwardDefinition {
+  id          String        @id @default(uuid()) @db.Char(36)
+  schoolId    String        @map("school_id") @db.Char(36)
+  name        String        @db.VarChar(120)
+  category    AwardCategory
+  description String?       @db.VarChar(255)
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  school       School               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  certificates StudentCertificate[]
+
+  @@unique([schoolId, name])
+  @@unique([schoolId, id])
+  @@map("award_definitions")
+}
+
+model StudentCertificate {
+  id                String            @id @default(uuid()) @db.Char(36)
+  schoolId          String            @map("school_id") @db.Char(36)
+  studentId         String            @map("student_id") @db.Char(36)
+  termId            String            @map("term_id") @db.Char(36)
+  awardId           String?           @map("award_id") @db.Char(36)
+  certificateNumber String            @map("certificate_number") @db.VarChar(40)
+  title             String            @db.VarChar(140)
+  category          AwardCategory
+  citation          String?           @db.VarChar(500)
+  status            CertificateStatus @default(ISSUED)
+  issuedAt          DateTime          @default(now()) @map("issued_at")
+  issuedByUserId    String            @map("issued_by_user_id") @db.Char(36)
+  revokedAt         DateTime?         @map("revoked_at")
+  revokedByUserId   String?           @map("revoked_by_user_id") @db.Char(36)
+  revocationReason  String?           @map("revocation_reason") @db.VarChar(255)
+  createdAt         DateTime          @default(now()) @map("created_at")
+
+  school  School           @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student Student          @relation(fields: [schoolId, studentId], references: [schoolId, id], onDelete: Restrict)
+  term    AcademicTerm     @relation(fields: [schoolId, termId], references: [schoolId, id], onDelete: Restrict)
+  award   AwardDefinition? @relation(fields: [schoolId, awardId], references: [schoolId, id], onDelete: Restrict)
+
+  @@unique([schoolId, certificateNumber])
+  @@index([schoolId, studentId])
+  @@index([schoolId, termId])
+  @@index([schoolId, status])
+  @@map("student_certificates")
+}
