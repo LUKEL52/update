@@ -156,7 +156,7 @@ export function SchoolPhase6Views({
     setFBool(true);
     setSmsRecipientsText('');
     setSmsTemplateKey('');
-    setSmsSandbox(false);
+    setSmsSandbox(kind === 'sms' && gatewayStatus?.readiness === 'awaiting_sender_approval');
     setFormErr(null);
     if (kind === 'sms') {
       const key =
@@ -661,14 +661,21 @@ export function SchoolPhase6Views({
               <Textarea id="sb-msg" value={f3} onChange={(e) => setF3(e.target.value)} />
             </FormField>
             {gatewayConfigured && (
-              <label className="flex items-center gap-2 text-sm text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={smsSandbox}
-                  onChange={(e) => setSmsSandbox(e.target.checked)}
-                />
-                Use Arkesel sandbox mode (no carrier delivery or billing)
-              </label>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={smsSandbox}
+                    onChange={(e) => setSmsSandbox(e.target.checked)}
+                  />
+                  Use Arkesel sandbox mode (no carrier delivery or billing)
+                </label>
+                {gatewayStatus?.readiness === 'awaiting_sender_approval' && !smsSandbox && (
+                  <p className="text-xs text-amber-700">
+                    Live dispatch is blocked on the server until Sender ID &ldquo;{gatewayStatus.senderId ?? 'EDUVO'}&rdquo; is approved.
+                  </p>
+                )}
+              </div>
             )}
             <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
               <Button type="button" variant="ghost" onClick={() => setModalKind(null)}>Cancel</Button>

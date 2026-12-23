@@ -210,6 +210,27 @@ export class ArkeselSmsProviderAdapter implements SmsProviderAdapter {
     }
 
     const sender = normalizeSenderId(request.senderId ?? this.defaultSenderId);
+    const isSandbox = request.sandbox === true;
+
+    // Enforce sender ID approval strictly on the server before any live Arkesel request.
+    if (!isSandbox && !this.senderIdApproved) {
+      return {
+        status: 'failed',
+        providerName: this.name,
+        providerMessageId: null,
+        providerErrorCode: 'sender_not_approved',
+        providerNote: `Live SMS dispatch is blocked while sender ID "${sender}" awaits Arkesel approval. Use sandbox mode for testing.`,
+        metadata: sanitizeSmsProviderMetadata({
+          blockedReason: 'sender_id_pending_approval',
+          senderId: sender,
+          senderIdApproved: false,
+          liveDispatch: false,
+          sandbox: false,
+        }),
+        refundCredits: true,
+      };
+    }
+
     const endpoint = useTemplateEndpoint ? ARKESEL_TEMPLATE_SEND_URL : ARKESEL_SEND_URL;
     const body: Record<string, unknown> = useTemplateEndpoint
       ? {
@@ -226,7 +247,7 @@ export class ArkeselSmsProviderAdapter implements SmsProviderAdapter {
     if (this.callbackUrl) {
       body.callback_url = this.callbackUrl;
     }
-    if (request.sandbox === true && !useTemplateEndpoint) {
+    if (isSandbox && !useTemplateEndpoint) {
       body.sandbox = true;
     }
 
@@ -348,10 +369,6 @@ export class ArkeselSmsProviderAdapter implements SmsProviderAdapter {
         typeof payload.credits_used === 'number' && Number.isFinite(payload.credits_used)
           ? payload.credits_used
           : null;
-      const approvalNote =
-        !this.senderIdApproved && !request.sandbox
-          ? ` Sender ID "${sender}" is awaiting Arkesel approval; confirm delivery via webhook.`
-          : '';
       const sandboxNote = request.sandbox ? ' (Arkesel sandbox simulation — not billed).' : '';
 
       return {
@@ -359,7 +376,7 @@ export class ArkeselSmsProviderAdapter implements SmsProviderAdapter {
         providerName: this.name,
         providerMessageId: firstId,
         providerErrorCode: null,
-        providerNote: `Accepted by Arkesel for ${dataArr.length || request.recipientCount} recipient(s). Delivery is not confirmed yet.${sandboxNote}${approvalNote}`.slice(
+        providerNote: `Accepted by Arkesel for ${dataArr.length || request.recipientCount} recipient(s). Delivery is not confirmed yet.${sandboxNote}`.slice(
           0,
           255,
         ),

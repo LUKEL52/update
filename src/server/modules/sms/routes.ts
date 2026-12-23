@@ -49,6 +49,21 @@ export function createSmsRouter(deps: {
 }) {
   const router = Router();
   const providerAdapter = deps.smsProvider ?? resolveSmsProviderAdapter(deps.env);
+  const seenWebhookEvents = new Map<string, number>();
+
+  function pruneWebhookReplayCache(nowMs: number) {
+    if (seenWebhookEvents.size < 200) return;
+    for (const [key, expiresAt] of seenWebhookEvents.entries()) {
+      if (expiresAt <= nowMs) {
+        seenWebhookEvents.delete(key);
+      }
+    }
+    // Bound memory defensively under high replay traffic.
+    if (seenWebhookEvents.size > 5000) {
+      const oldestKey = seenWebhookEvents.keys().next().value;
+      if (oldestKey) seenWebhookEvents.delete(oldestKey);
+    }
+  }
 
   function buildGatewayStatus(): SmsGatewayStatusDto {
     const isArkesel = providerAdapter instanceof ArkeselSmsProviderAdapter;
@@ -81,7 +96,7 @@ export function createSmsRouter(deps: {
         webhooksSupported: providerAdapter.supportsDeliveryWebhooks,
         webhookEndpoint,
         readiness: 'awaiting_sender_approval',
-        note: `Arkesel API credentials are configured, but Sender ID "${senderId ?? 'EDUVO'}" is awaiting carrier approval. Live delivery is not confirmed yet.`,
+        note: `Sender ID "${senderId ?? 'EDUVO'}" is awaiting Arkesel approval. Live SMS dispatch is blocked; sandbox testing remains available.`,
       };
     }
 
@@ -104,6 +119,7 @@ export function createSmsRouter(deps: {
    * - Does NOT accept browser user sessions.
    * - Verifies provider authenticity strictly via `providerAdapter.verifyWebhook(headers, rawBody)`.
    * - Fails closed (503 if unconfigured / 401 if signature invalid).
+   * - Protects against replayed webhook event IDs within the replay window.
    */
   router.post('/webhooks/:provider', async (req: RequestWithRawBody, res, next) => {
     try {
@@ -145,6 +161,17 @@ export function createSmsRouter(deps: {
       }
 
       const eventId = extractArkeselWebhookEventId(req.headers);
+      const nowMs = Date.now();
+      pruneWebhookReplayCache(nowMs);
+      const replayKey = eventId ? `${providerAdapter.name.toLowerCase()}:${eventId}` : null;
+      if (replayKey) {
+        const expiresAt = seenWebhookEvents.get(replayKey);
+        if (expiresAt && expiresAt > nowMs) {
+          res.status(200).json({ data: { deduplicated: true, eventId, status: update.status } });
+          return;
+        }
+      }
+
       const reconciled = await deps.smsRepo.reconcileWebhookStatus({
         providerName: providerAdapter.name,
         providerMessageId: update.providerMessageId,
@@ -157,6 +184,10 @@ export function createSmsRouter(deps: {
       if (!reconciled) {
         next(new HttpError(404, 'DISPATCH_NOT_FOUND', 'No matching SMS dispatch record was found.'));
         return;
+      }
+
+      if (replayKey) {
+        seenWebhookEvents.set(replayKey, nowMs + 10 * 60 * 1000);
       }
 
       res.status(200).json({ data: reconciled });
@@ -304,6 +335,37 @@ export function createSmsRouter(deps: {
         }
 
         const schoolId = req.tenantContext!.schoolId;
+
+        // Enforce sender ID approval before touching wallet credits or calling the live gateway.
+        if (
+          providerAdapter instanceof ArkeselSmsProviderAdapter &&
+          !providerAdapter.senderIdApproved &&
+          v.value.sandbox !== true
+        ) {
+          await deps.auditRepo.append({
+            actorUserId: req.auth!.userId,
+            schoolId,
+            action: 'sms.batch.blocked_sender_unapproved',
+            resourceType: 'sms_dispatch_log',
+            resourceId: null,
+            metadata: {
+              senderId: providerAdapter.defaultSenderId,
+              audience: v.value.audience,
+              recipientCount: v.value.recipientCount,
+              sandbox: false,
+            },
+            requestId: readRequestId(res),
+          });
+          next(
+            new HttpError(
+              403,
+              'SENDER_ID_PENDING_APPROVAL',
+              `Live SMS dispatch is blocked while sender ID "${providerAdapter.defaultSenderId}" awaits Arkesel approval. Enable sandbox mode for testing.`,
+            ),
+          );
+          return;
+        }
+
         let reserved: Awaited<ReturnType<SmsRepository['reserveDispatch']>>;
         try {
           reserved = await deps.smsRepo.reserveDispatch(schoolId, {

@@ -47,7 +47,7 @@ import {
 } from './modules/subscriptions/repository.ts';
 import { createSubscriptionsRouter } from './modules/subscriptions/routes.ts';
 import type { PhotoStorageAdapter } from './modules/storage/index.ts';
-import { LocalDiskPhotoStorageAdapter } from './modules/storage/localAdapter.ts';
+import { createStorageAdapter } from './modules/storage/factory.ts';
 import { createMediaRouter } from './modules/storage/routes.ts';
 import { createArchitectureRouter } from './routes/architectureRoutes.ts';
 import { createHealthRouter } from './routes/healthRoutes.ts';
@@ -85,7 +85,7 @@ export function createApiApp(
   const communicationsRepo = overrides.communicationsRepo ?? new PrismaCommunicationsRepository();
   const smsRepo = overrides.smsRepo ?? new PrismaSmsRepository();
   const certificatesRepo = overrides.certificatesRepo ?? new PrismaCertificatesRepository();
-  const storage = overrides.storage ?? new LocalDiskPhotoStorageAdapter(env.storageLocalDir);
+  const storage = overrides.storage ?? createStorageAdapter(env);
 
   const authService = new AuthService({
     repo: authRepo,

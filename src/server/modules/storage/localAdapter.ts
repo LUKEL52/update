@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  assertSafeStorageKey,
   buildTenantPhotoKey,
   buildUserAvatarKey,
   extensionForMime,
@@ -11,18 +12,7 @@ import {
   type UploadPhotoRequest,
 } from './index.ts';
 
-function assertSafeKey(objectKey: string): string {
-  const normalized = objectKey.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (
-    !normalized ||
-    normalized.includes('..') ||
-    normalized.includes('\0') ||
-    !/^(schools|users)\/[a-zA-Z0-9-/_]+\.(jpg|jpeg|png|webp)$/.test(normalized)
-  ) {
-    throw new Error('INVALID_OBJECT_KEY');
-  }
-  return normalized;
-}
+const assertSafeKey = assertSafeStorageKey;
 
 /**
  * Local filesystem implementation of PhotoStorageAdapter.

@@ -4,31 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
-import { loadServerEnv, type ServerEnvConfig } from './src/server/config/env.ts';
+import { loadServerEnv, validateServerConfig } from './src/server/config/env.ts';
 import { createApiApp } from './src/server/app.ts';
 import { logger } from './src/server/utils/logger.ts';
-
-function warnProductionReadiness(env: ServerEnvConfig) {
-  if (env.nodeEnv !== 'production') return;
-  if (!env.databaseConfigured) {
-    logger.warn('DATABASE_URL is not configured for MySQL 8.0+.');
-  }
-  if (!env.authConfigured) {
-    logger.warn('SESSION_SIGNING_SECRET is missing. Generate a 32+ byte secret for production.');
-  }
-  if (!env.corsAllowedOrigin) {
-    logger.warn('CORS_ALLOWED_ORIGIN is not explicitly configured. Cross-origin browser calls will be blocked.');
-  }
-  if (!env.appUrl.startsWith('https://')) {
-    logger.warn('APP_URL does not use HTTPS. Arkesel delivery webhooks require a public HTTPS URL.');
-  }
-  if (env.storageProvider === 'local') {
-    logger.warn('STORAGE_PROVIDER is set to local disk. Use gcs or s3 for persistent production media storage.');
-  }
-  if (env.smsProvider?.toLowerCase() === 'arkesel' && !env.smsWebhookConfigured) {
-    logger.warn('SMS_WEBHOOK_SECRET is missing. Arkesel delivery status webhooks will fail closed.');
-  }
-}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,6 +22,17 @@ function resolveClientDistDir(): string {
 
 async function startServer() {
   const env = loadServerEnv();
+  const validation = validateServerConfig(env);
+  for (const warning of validation.warnings) {
+    logger.warn(warning);
+  }
+  if (!validation.valid) {
+    for (const err of validation.errors) {
+      logger.error('Configuration error', { detail: err });
+    }
+    throw new Error(`Invalid server configuration: ${validation.errors.join(' ')}`);
+  }
+
   const app = createApiApp(env);
 
   if (env.nodeEnv !== 'production') {
@@ -72,8 +61,6 @@ async function startServer() {
       res.status(404).send('Production build not found. Run npm run build first.');
     });
   }
-
-  warnProductionReadiness(env);
 
   app.listen(env.port, '0.0.0.0', () => {
     logger.info('EDUVO server started', {

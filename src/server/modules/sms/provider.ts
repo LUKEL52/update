@@ -10,6 +10,7 @@ import { ArkeselSmsProviderAdapter } from './arkesel.ts';
 export type SmsProviderErrorCode =
   | 'unconfigured'
   | 'unsupported_provider'
+  | 'sender_not_approved'
   | 'timeout'
   | 'rejected'
   | 'invalid_credentials'
@@ -327,8 +328,8 @@ export function resolveSmsProviderAdapter(
         senderId: env.smsSenderId,
         webhookSecret: env.smsWebhookSecret,
         appUrl: env.appUrl,
-        // EDUVO sender ID is awaiting approval with Arkesel.
-        senderIdApproved: false,
+        // Defaults strictly to false until sender ID approval is confirmed with Arkesel.
+        senderIdApproved: env.smsSenderIdApproved === true,
       });
     }
     return new UnconfiguredSmsProviderAdapter('arkesel');

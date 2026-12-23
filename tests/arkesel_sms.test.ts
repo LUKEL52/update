@@ -163,12 +163,48 @@ describe('Arkesel SMS Provider Adapter', () => {
     assert.ok(!JSON.stringify(result.metadata).includes(API_KEY));
   });
 
-  it('uses template endpoint when templateRecipients are provided', async () => {
+  it('blocks non-sandbox live dispatch when sender ID is awaiting approval without calling fetch', async () => {
+    let fetchCalled = false;
+    const adapter = new ArkeselSmsProviderAdapter({
+      apiKey: API_KEY,
+      senderId: 'EDUVO',
+      senderIdApproved: false,
+      fetchImpl: (async () => {
+        fetchCalled = true;
+        return new Response(JSON.stringify({ status: 'success', data: [{ id: 'nope' }] }), {
+          status: 200,
+        });
+      }) as typeof fetch,
+    });
+
+    const result = await adapter.dispatch({
+      dispatchId: 'd-blocked',
+      schoolId: 's-1',
+      audience: 'parents',
+      recipientCount: 1,
+      recipients: ['233241234567'],
+      segments: 1,
+      message: 'Should be blocked',
+      senderId: 'EDUVO',
+      sandbox: false,
+      timeoutMs: 5000,
+    });
+
+    assert.equal(fetchCalled, false);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.providerErrorCode, 'sender_not_approved');
+    assert.equal(result.providerMessageId, null);
+    assert.equal(result.refundCredits, true);
+    assert.match(result.providerNote, /awaits Arkesel approval/i);
+  });
+
+  it('uses template endpoint when templateRecipients are provided with approved sender ID', async () => {
     let capturedUrl = '';
     const adapter = new ArkeselSmsProviderAdapter({
       apiKey: API_KEY,
       senderId: 'EDUVO',
       appUrl: 'http://localhost:3000',
+      senderIdApproved: true,
       fetchImpl: (async (url, init) => {
         capturedUrl = String(url);
         const body = JSON.parse(String(init?.body ?? '{}'));
@@ -228,6 +264,7 @@ describe('Arkesel SMS Provider Adapter', () => {
 
     const authErr = new ArkeselSmsProviderAdapter({
       apiKey: API_KEY,
+      senderIdApproved: true,
       fetchImpl: (async () =>
         new Response(JSON.stringify({ message: 'Invalid API key' }), { status: 401 })) as typeof fetch,
     });
@@ -248,6 +285,7 @@ describe('Arkesel SMS Provider Adapter', () => {
 
     const rateErr = new ArkeselSmsProviderAdapter({
       apiKey: API_KEY,
+      senderIdApproved: true,
       fetchImpl: (async () => new Response('{}', { status: 429 })) as typeof fetch,
     });
     const rateRes = await rateErr.dispatch({
@@ -267,6 +305,7 @@ describe('Arkesel SMS Provider Adapter', () => {
 
     const senderRejected = new ArkeselSmsProviderAdapter({
       apiKey: API_KEY,
+      senderIdApproved: true,
       fetchImpl: (async () =>
         new Response(JSON.stringify({ message: 'Sender ID not approved' }), {
           status: 400,
@@ -289,6 +328,7 @@ describe('Arkesel SMS Provider Adapter', () => {
 
     const timeoutErr = new ArkeselSmsProviderAdapter({
       apiKey: API_KEY,
+      senderIdApproved: true,
       fetchImpl: (async () => {
         const err = new Error('The operation was aborted.');
         err.name = 'AbortError';
@@ -1097,7 +1137,7 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
     assert.equal(allowed.json.data.length, 1);
   });
 
-  it('rejects invalid Ghanaian phones, deduplicates retries, and reconciles signed Arkesel webhooks monotonically', async () => {
+  it('blocks live dispatch before sender approval, allows sandbox, deduplicates retries, and reconciles signed webhooks', async () => {
     const badPhone = await req('POST', '/api/v1/sms/dispatch', {
       token: schoolAdminToken,
       body: {
@@ -1108,12 +1148,33 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
     });
     assert.equal(badPhone.status, 400);
 
+    // Non-sandbox live dispatch MUST be blocked with 403 while sender ID awaits approval
+    const blockedLive = await req('POST', '/api/v1/sms/dispatch', {
+      token: schoolAdminToken,
+      body: {
+        audience: 'parents',
+        recipients: ['0241234567'],
+        message: 'Live attempt while pending approval',
+        sandbox: false,
+        idempotencyKey: 'arkesel-live-blocked-0001',
+      },
+    });
+    assert.equal(blockedLive.status, 403);
+    assert.equal(blockedLive.json.error.code, 'SENDER_ID_PENDING_APPROVAL');
+
+    // Wallet credits must remain untouched at 50
+    const walletAfterBlock = await req('GET', '/api/v1/sms/my-wallet', { token: schoolAdminToken });
+    assert.equal(walletAfterBlock.status, 200);
+    assert.equal(walletAfterBlock.json.data.wallet.creditBalance, 50);
+
+    // Sandbox dispatch remains available while EDUVO awaits approval
     const first = await req('POST', '/api/v1/sms/dispatch', {
       token: schoolAdminToken,
       body: {
         audience: 'parents',
         recipients: ['0241234567'],
         message: 'Fees reminder for Term 1',
+        sandbox: true,
         idempotencyKey: 'arkesel-batch-0001',
       },
     });
@@ -1128,6 +1189,7 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
         audience: 'parents',
         recipients: ['0241234567'],
         message: 'Fees reminder for Term 1',
+        sandbox: true,
         idempotencyKey: 'arkesel-batch-0001',
       },
     });
@@ -1139,6 +1201,19 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
     const payload = { status: 'DELIVERED', sms_id: 'ark-live-123' };
     const badHook = await req('POST', '/api/v1/sms/webhooks/arkesel', { body: payload });
     assert.equal(badHook.status, 401);
+
+    // Stale webhook timestamp rejected (replay protection)
+    const staleTs = String(Math.floor(Date.now() / 1000) - 600);
+    const staleSig = computeArkeselWebhookSignature(WEBHOOK_SECRET, staleTs, payload);
+    const staleHook = await req('POST', '/api/v1/sms/webhooks/arkesel', {
+      body: payload,
+      headers: {
+        'X-Arkesel-Webhook-Timestamp': staleTs,
+        'X-Arkesel-Webhook-Signature': staleSig,
+        'X-Arkesel-Webhook-Id': 'evt-ark-stale',
+      },
+    });
+    assert.equal(staleHook.status, 401);
 
     // Valid signed webhook transitions accepted_by_provider -> delivered
     const ts = String(Math.floor(Date.now() / 1000));
@@ -1154,7 +1229,7 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
     assert.equal(goodHook.status, 200);
     assert.equal(goodHook.json.data.status, 'delivered');
 
-    // Duplicate event ID ignored cleanly
+    // Duplicate event ID ignored cleanly by replay cache
     const dupHook = await req('POST', '/api/v1/sms/webhooks/arkesel', {
       body: payload,
       headers: {
@@ -1164,7 +1239,7 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
       },
     });
     assert.equal(dupHook.status, 200);
-    assert.equal(dupHook.json.data.status, 'delivered');
+    assert.equal(dupHook.json.data.deduplicated, true);
 
     // Out-of-order earlier status (SUBMITTED -> sent) must NOT regress delivered
     const regressPayload = { status: 'SUBMITTED', sms_id: 'ark-live-123' };
@@ -1179,6 +1254,18 @@ describe('Arkesel SMS End-to-End HTTP Routes', () => {
     });
     assert.equal(regressHook.status, 200);
     assert.equal(regressHook.json.data.status, 'delivered');
+
+    // Interleaved replay of evt-ark-001 after evt-ark-002 still deduplicated
+    const interleavedReplay = await req('POST', '/api/v1/sms/webhooks/arkesel', {
+      body: payload,
+      headers: {
+        'X-Arkesel-Webhook-Timestamp': ts,
+        'X-Arkesel-Webhook-Signature': sig,
+        'X-Arkesel-Webhook-Id': 'evt-ark-001',
+      },
+    });
+    assert.equal(interleavedReplay.status, 200);
+    assert.equal(interleavedReplay.json.data.deduplicated, true);
 
     const monthly = await req('GET', '/api/v1/sms/monthly-billing', { token: schoolAdminToken });
     assert.equal(monthly.status, 200);

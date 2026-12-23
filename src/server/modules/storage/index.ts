@@ -93,6 +93,23 @@ export function buildUserAvatarKey(
 }
 
 /**
+ * Validates that a storage object key strictly stays inside the tenant-isolated
+ * `schools/` or `users/` prefixes and has an allowed image extension.
+ */
+export function assertSafeStorageKey(objectKey: string): string {
+  const normalized = objectKey.replace(/\\/g, '/').replace(/^\/+/, '');
+  if (
+    !normalized ||
+    normalized.includes('..') ||
+    normalized.includes('\0') ||
+    !/^(schools|users)\/[a-zA-Z0-9-/_]+\.(jpg|jpeg|png|webp)$/.test(normalized)
+  ) {
+    throw new Error('INVALID_OBJECT_KEY');
+  }
+  return normalized;
+}
+
+/**
  * Verifies magic bytes of uploaded image buffers to stop spoofed MIME types,
  * SVG/HTML XSS payloads, or disguised executables from being stored or served.
  */
